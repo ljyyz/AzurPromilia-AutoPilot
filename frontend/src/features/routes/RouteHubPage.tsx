@@ -11,6 +11,131 @@ export const ROUTE_HUB_URL = 'https://ap.88480721.xyz/'
 const ROUTE_HUB_ORIGIN = 'https://ap.88480721.xyz'
 const CLIENT_APP_VERSION = PRODUCT_VERSION
 
+function cleanFolderName(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const cleaned = raw.replace(/[\x00-\x1f\x7f]/g, '').trim()
+  return cleaned.slice(0, 52)
+}
+
+function formatShortStamp(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function pickUniqueFolderName(base: string, existingFolders: Set<string>): string {
+  const root = cleanFolderName(base) || '导入路线'
+  if (!existingFolders.has(root)) return root
+  let n = 2
+  while (existingFolders.has(`${root} (${n})`)) n += 1
+  return `${root} (${n})`.slice(0, 60)
+}
+
+function compareNaturalRouteName(a: string, b: string): number {
+  return a.localeCompare(b, 'zh-CN', { numeric: true, sensitivity: 'base' })
+}
+
+async function fetchHubMetaMap(items: any[]): Promise<Map<string, { folder_title: string; author: string }>> {
+  const result = new Map<string, { folder_title: string; author: string }>()
+  const ids = items.map((it) => String(it?.id || '').trim()).filter((id) => /^[A-Za-z0-9_-]{1,64}$/.test(id))
+  if (!ids.length) return result
+  const queryOne = async (id: string) => {
+    try {
+      const meta = await api.routeHubRouteMeta(id)
+      return {
+        folder_title: cleanFolderName(meta?.folder_title || ''),
+        author: cleanFolderName(meta?.author || ''),
+      }
+    } catch {
+      return { folder_title: '', author: '' }
+    }
+  }
+  const firstMeta = await queryOne(ids[0])
+  result.set(ids[0], firstMeta)
+  if (ids.length === 1) return result
+  const lastId = ids[ids.length - 1]
+  const lastMeta = lastId === ids[0] ? firstMeta : await queryOne(lastId)
+  result.set(lastId, lastMeta)
+  // 若首尾属于同一原文件夹，整批直接沿用该文件夹名（仅需 2 次极快查询）；否则逐条查齐确保跨夹准确
+  if (firstMeta.folder_title && firstMeta.folder_title === lastMeta.folder_title) {
+    for (const id of ids) result.set(id, firstMeta)
+    return result
+  }
+  if (!firstMeta.folder_title && !lastMeta.folder_title && firstMeta.author && firstMeta.author === lastMeta.author) {
+    for (const id of ids) result.set(id, firstMeta)
+    return result
+  }
+  for (const id of ids) {
+    if (!result.has(id)) {
+      result.set(id, await queryOne(id))
+    }
+  }
+  return result
+}
+
+function resolveHubImportFolder(
+  data: Record<string, unknown>,
+  item: any,
+  totalCount: number,
+  batchStamp: string,
+  meta?: { folder_title: string; author: string },
+): string {
+  const explicit =
+    cleanFolderName(meta?.folder_title) ||
+    cleanFolderName(item?.folder_title) ||
+    cleanFolderName(item?.folder) ||
+    cleanFolderName(item?.pack_name) ||
+    cleanFolderName(item?.packName) ||
+    cleanFolderName(item?.collection) ||
+    cleanFolderName(item?.group) ||
+    cleanFolderName(item?.document?.folder) ||
+    cleanFolderName(item?.document?.route?.folder) ||
+    cleanFolderName(data.folder_title) ||
+    cleanFolderName(data.folder) ||
+    cleanFolderName(data.pack_name) ||
+    cleanFolderName(data.packName) ||
+    cleanFolderName(data.collection) ||
+    cleanFolderName(data.bundle_name) ||
+    cleanFolderName(data.bundleName) ||
+    cleanFolderName(data.title)
+  if (explicit) return explicit
+  const author =
+    cleanFolderName(meta?.author) ||
+    cleanFolderName(item?.author) ||
+    cleanFolderName(item?.author_name) ||
+    cleanFolderName(item?.authorName) ||
+    cleanFolderName(item?.uploader) ||
+    cleanFolderName(item?.username) ||
+    cleanFolderName(item?.user?.name) ||
+    cleanFolderName(data.author) ||
+    cleanFolderName(data.author_name) ||
+    cleanFolderName(data.uploader)
+  if (author) return cleanFolderName(`线路库 · ${author}`)
+  if (totalCount > 1) return cleanFolderName(`线路库导入 ${batchStamp}`)
+  return '线路库导入'
+}
+
+function allocateUniqueRouteId(rawId: unknown, itemId: unknown, idx: number, usedIds: Set<string>): string {
+  const rawStr = String(rawId || '').trim()
+  const safeItem = String(itemId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32)
+  const looksFactoryDefault =
+    /^\d{3,6}$/.test(rawStr) || /^qs-(?:felis|sv)-\d{3}$/.test(rawStr)
+  let candidate =
+    !looksFactoryDefault && /^[A-Za-z0-9_-]{1,80}$/.test(rawStr) && !usedIds.has(rawStr)
+      ? rawStr
+      : `hub_${safeItem || 'r'}`
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(candidate) || usedIds.has(candidate)) {
+    const suffix = `${Date.now().toString(36).slice(-5)}_${idx}`
+    candidate = `hub_${safeItem || 'r'}_${suffix}`.slice(0, 80)
+    let seq = 2
+    while (usedIds.has(candidate)) {
+      candidate = `hub_${safeItem || 'r'}_${suffix}_${seq}`.slice(0, 80)
+      seq += 1
+    }
+  }
+  usedIds.add(candidate)
+  return candidate
+}
+
 async function collectAllLocalRoutes(extra?: { mapId: string; route: Route }) {
   const maps = await api.maps()
   const mapsPayload: Record<string, { routes: Route[] }> = {}
@@ -150,10 +275,13 @@ export function RouteHubPage() {
           data.conflictMode === 'overwrite' || data.conflictMode === 'copy' ? data.conflictMode : 'ask'
 
         try {
-          // 1. 校验目标地图白名单，预检每条线路并加载对应地图的本地已有线路
+          // 1. 校验目标地图白名单，通过本地后端读取路线库原文件夹名，预检每条线路并按名称自然排序
           const allowedMaps = new Set((await api.maps()).map((m) => m.id))
-          const prepared: { item: any; targetMap: string; route: Route }[] = []
+          const metaById = await fetchHubMetaMap(items)
+          const prepared: { item: any; targetMap: string; folder: string; route: Route }[] = []
           const existingByMap = new Map<string, Route[]>()
+          const existingFoldersByMap = new Map<string, Set<string>>()
+          const batchStamp = formatShortStamp()
 
           for (const item of items) {
             const doc = item?.document
@@ -163,14 +291,37 @@ export function RouteHubPage() {
               throw new Error(`不支持的目标地图：${targetMap || '(空)'}`)
             }
             const checked = await api.routeImport(targetMap, doc)
-            prepared.push({ item, targetMap, route: { ...checked.route } })
+            const hubItemId = String(item?.id || '').trim()
+            const targetFolder = resolveHubImportFolder(
+              data as Record<string, unknown>,
+              item,
+              items.length,
+              batchStamp,
+              metaById.get(hubItemId),
+            )
+            prepared.push({ item, targetMap, folder: targetFolder, route: { ...checked.route, folder: targetFolder } })
             if (!existingByMap.has(targetMap)) {
               const store = await api.routes(targetMap)
-              existingByMap.set(targetMap, store.route_store?.routes ?? [])
+              const list = store.route_store?.routes ?? []
+              existingByMap.set(targetMap, list)
+              const fset = new Set<string>(store.route_store?.folders ?? [])
+              for (const r of list) {
+                if (r.folder) fset.add(r.folder)
+              }
+              existingFoldersByMap.set(targetMap, fset)
             }
           }
 
-          // 2. 检测与本地非默认线路的冲突（同 ID、同 hub_<id> 或同名）
+          // 按文件夹 + 路线名称自然排序（001 → 002 → 003…），写入路线库时即保持有序
+          prepared.sort((a, b) => {
+            const fCmp = compareNaturalRouteName(a.folder, b.folder)
+            if (fCmp !== 0) return fCmp
+            const nameA = (a.route.name || a.item.title || a.route.id || '').trim()
+            const nameB = (b.route.name || b.item.title || b.route.id || '').trim()
+            return compareNaturalRouteName(nameA, nameB)
+          })
+
+          // 2. 仅在同一文件夹内检测冲突（不同文件夹下即使路线名字完全相同也可直接共存，不再互相冲突）
           const conflicts: { id: string; title: string; existingId: string; existingName: string }[] = []
           const matchMap = new Map<number, Route>()
 
@@ -181,6 +332,7 @@ export function RouteHubPage() {
             const matched = existingList.find(
               (r) =>
                 !r.is_default &&
+                (r.folder || '').trim() === p.folder &&
                 (r.id === p.route.id || r.id === hubId || (desiredName && (r.name || '').trim() === desiredName)),
             )
             if (matched) {
@@ -208,30 +360,43 @@ export function RouteHubPage() {
             return
           }
 
-          // 3. 按用户选择执行覆盖或新建单独线路
+          // 3. 按用户选择执行覆盖或新建独立文件夹保存（保留原线路名，按文件夹隔离共存）
           const affectedMaps = new Set<string>()
           const importedNames: string[] = []
+          const usedIdsByMap = new Map<string, Set<string>>()
+          const copyFolderAlias = new Map<string, string>()
+
           prepared.forEach((p, idx) => {
             const existingList = existingByMap.get(p.targetMap) ?? []
+            let usedIds = usedIdsByMap.get(p.targetMap)
+            if (!usedIds) {
+              usedIds = new Set(existingList.map((r) => r.id))
+              usedIdsByMap.set(p.targetMap, usedIds)
+            }
+            const existingFolders = existingFoldersByMap.get(p.targetMap) ?? new Set<string>()
             const matched = matchMap.get(idx)
             const routeToSave: Route = { ...p.route }
             delete routeToSave.is_default
 
             if (matched && conflictMode === 'overwrite') {
               routeToSave.id = matched.id
-            } else if (matched && conflictMode === 'copy') {
-              routeToSave.id = `hub_${String(p.item.id || 'r')}_${Date.now().toString(36).slice(-4)}${idx}`
-              const baseName = (routeToSave.name || p.item.title || '导入线路').trim()
-              const usedNames = new Set(existingList.map((r) => (r.name || '').trim()))
-              let candidate = `${baseName} (2)`
-              let n = 2
-              while (usedNames.has(candidate)) {
-                n += 1
-                candidate = `${baseName} (${n})`
+              routeToSave.folder = p.folder
+            } else if (conflictMode === 'copy' && conflicts.length > 0) {
+              // 保留两份时直接新建独立文件夹（如 “xxx (2)”），保留每条路线原名不强行加后缀
+              const aliasKey = `${p.targetMap}::${p.folder}`
+              let newFolder = copyFolderAlias.get(aliasKey)
+              if (!newFolder) {
+                newFolder = pickUniqueFolderName(p.folder, existingFolders)
+                existingFolders.add(newFolder)
+                copyFolderAlias.set(aliasKey, newFolder)
               }
-              routeToSave.name = candidate
-            } else if (p.route.is_default || /^\d{3,6}$/.test(String(routeToSave.id || ''))) {
-              routeToSave.id = `hub_${String(p.item.id || Date.now())}`
+              routeToSave.folder = newFolder
+              routeToSave.id = allocateUniqueRouteId('', p.item.id, idx, usedIds)
+              if (!routeToSave.name && p.item.title) routeToSave.name = String(p.item.title).trim()
+            } else {
+              routeToSave.folder = p.folder
+              routeToSave.id = allocateUniqueRouteId(routeToSave.id, p.item.id, idx, usedIds)
+              if (!routeToSave.name && p.item.title) routeToSave.name = String(p.item.title).trim()
             }
 
             p.route = routeToSave
@@ -246,6 +411,7 @@ export function RouteHubPage() {
           for (const mid of affectedMaps) {
             await queryClient.invalidateQueries({ queryKey: ['routes', mid] })
           }
+          await queryClient.invalidateQueries({ queryKey: ['config'] })
           targetWin.postMessage(
             {
               type: 'apap:import-result',

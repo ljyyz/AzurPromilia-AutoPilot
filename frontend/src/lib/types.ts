@@ -437,6 +437,7 @@ export interface Route {
   farm_profile?: FarmProfile | null
   id: string
   name: string
+  folder?: string
   fingerprint?: string
   is_default?: boolean
   waypoints: Waypoint[]
@@ -547,6 +548,7 @@ export interface RouteValidation {
 
 export interface RouteStore {
   active_route_id: string | null
+  folders?: string[]
   routes: Route[]
 }
 
@@ -1238,6 +1240,56 @@ export interface EnvironmentStatus {
   }[]
   paths: { executable: string; resources: string; data_root: string; frontend: string | null; models: string | null }
   redacted_summary: string
+}
+
+export interface ChildSessionEnv {
+  is_windows_64bit: boolean
+  is_system_supported: boolean
+  os_display_name: string
+  is_child_sessions_enabled: boolean
+  is_term_service_running: boolean
+  is_schedule_service_running: boolean
+  is_rdp_hardware_gpu_enabled: boolean
+  active_child_session_id: number | null
+  is_ready: boolean
+  diagnostics: string[]
+}
+
+export interface ChildSessionConfig {
+  mode: 'local' | 'child'
+  auto_connect_on_start: boolean
+  auto_launch_game: boolean
+  game_exe_path: string
+  width: number
+  height: number
+  suppress_startup_apps: boolean
+  logoff_on_exit: boolean
+}
+
+export interface ChildSessionLogEntry {
+  ts: string
+  level: string
+  message: string
+}
+
+export interface ChildSessionStatus {
+  ok: boolean
+  mode: ChildSessionConfig['mode']
+  state: 'disconnected' | 'connecting' | 'launching_worker' | 'ready' | 'disconnecting' | 'error'
+  session_id: number | null
+  preview_visible: boolean
+  preview_read_only?: boolean
+  worker_port: number | null
+  worker_ready: boolean
+  host_available: boolean
+  local_engine_loaded: boolean
+  game_in_main_session: boolean
+  game_in_child_session: boolean
+  detected_game_path: string
+  config: ChildSessionConfig
+  env: ChildSessionEnv | null
+  last_error: string
+  logs: ChildSessionLogEntry[]
 }
 
 export interface HealthStatus {

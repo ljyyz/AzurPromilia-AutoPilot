@@ -58,15 +58,21 @@ export function RoutePurposeBadge({ route }: { route?: Route | null }) {
 
 export function routeLibraryOption(route: Route, draft = false) {
   const name = route.name || route.id
+  const folder = (route.folder || '').trim()
   const purpose = isShinyFarmRoute(route) ? '刷闪' : isFarmRoute(route) ? '刷怪' : isGatherRoute(route) ? '采集' : '巡航'
   const kindText = route.macro_track ? '按键宏' : isRecordedRoute(route) ? '录制跟飞' : routeKindLabel[routeKind(route)]
   return {
     value: route.id,
-    label: `${name}${draft ? '（草稿）' : ''} · ${kindText} · ${purpose}`,
+    label: `${folder ? `[${folder}] ` : ''}${name}${draft ? '（草稿）' : ''} · ${kindText} · ${purpose}`,
     content: (
       <span className="inline-flex min-w-0 items-center gap-1.5">
         <RecordedRouteBadge route={route} />
         <RoutePurposeBadge route={route} />
+        {folder && (
+          <span className="shrink-0 rounded bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground">
+            {folder}
+          </span>
+        )}
         <span className="truncate">
           {name}
           {draft ? '（草稿）' : ''}

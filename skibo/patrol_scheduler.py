@@ -126,16 +126,39 @@ def _normalize_plan(raw_plan: Any) -> list[dict[str, Any]]:
     return out
 
 
-def _describe_plan(plan_mode: str, plan: list[dict[str, Any]]) -> str:
+def _normalize_loop_count(raw: Any) -> int | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        try:
+            if isinstance(raw, bool):
+                raise ValueError("bool")
+            val = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("巡航循环次数需为 0~999 的整数（0=无限循环）") from exc
+    else:
+        val = raw
+    if not (0 <= val <= 999):
+        raise ValueError("巡航循环次数需在 0~999 之间（0=无限循环）")
+    return val
+
+
+def _describe_plan(plan_mode: str, plan: list[dict[str, Any]], loop_count: int | None = None) -> str:
     if plan_mode == "current" or not plan:
-        return "当前工作台勾选路线"
-    parts: list[str] = []
-    for entry in plan:
-        mid = entry["map_id"]
-        label = MAP_LABELS.get(mid, mid)
-        rids = entry.get("route_ids") or []
-        parts.append(f"{label}({len(rids)}条)" if rids else f"{label}全图")
-    return " → ".join(parts)
+        base = "当前工作台勾选路线"
+    else:
+        parts: list[str] = []
+        for entry in plan:
+            mid = entry["map_id"]
+            label = MAP_LABELS.get(mid, mid)
+            rids = entry.get("route_ids") or []
+            parts.append(f"{label}({len(rids)}条)" if rids else f"{label}全图")
+        base = " → ".join(parts)
+    if loop_count == 0:
+        return f"{base} · 无限循环"
+    if isinstance(loop_count, int) and loop_count > 1:
+        return f"{base} · 循环 {loop_count} 轮"
+    return base
 
 
 def _describe_trigger(item: dict[str, Any]) -> str:
@@ -260,6 +283,7 @@ class PatrolSchedulerService:
         )
         plan_mode = str(item.get("plan_mode") or "current")
         plan = list(item.get("plan") or [])
+        loop_count = item.get("loop_count")
         return {
             "id": item["id"],
             "name": str(item.get("name") or ""),
@@ -270,8 +294,9 @@ class PatrolSchedulerService:
             "run_at": item.get("run_at"),
             "plan_mode": plan_mode,
             "plan": copy.deepcopy(plan),
+            "loop_count": loop_count,
             "trigger_label": _describe_trigger(item),
-            "plan_label": _describe_plan(plan_mode, plan),
+            "plan_label": _describe_plan(plan_mode, plan, loop_count),
             "next_run_at": next_at,
             "next_run_ts": nts if item.get("enabled") else None,
             "last_run_at": item.get("last_run_at"),
@@ -337,6 +362,7 @@ class PatrolSchedulerService:
             next_ts = target_dt.timestamp()
 
         enabled = bool(body.get("enabled", True))
+        loop_count = _normalize_loop_count(body.get("loop_count"))
         item: dict[str, Any] = {
             "id": f"sch-{uuid4().hex[:8]}",
             "name": str(body.get("name") or "").strip()[:60],
@@ -347,6 +373,7 @@ class PatrolSchedulerService:
             "run_at": run_at,
             "plan_mode": plan_mode,
             "plan": plan,
+            "loop_count": loop_count,
             "next_run_ts": next_ts,
             "last_run_at": None,
             "last_status": None,
@@ -354,7 +381,7 @@ class PatrolSchedulerService:
             "created_at": _fmt_local(ref),
         }
         if not item["name"]:
-            item["name"] = f"{_describe_trigger(item)} · {_describe_plan(plan_mode, plan)}"
+            item["name"] = f"{_describe_trigger(item)} · {_describe_plan(plan_mode, plan, loop_count)}"
         if enabled:
             item["next_run_ts"] = _compute_next_run(item, ref)
 
@@ -414,6 +441,8 @@ class PatrolSchedulerService:
                 if pm not in VALID_PLAN_MODES:
                     raise ValueError(f"不支持的计划模式：{pm}")
                 item["plan_mode"] = pm if (pm == "current" or item.get("plan")) else "current"
+            if "loop_count" in patch:
+                item["loop_count"] = _normalize_loop_count(patch["loop_count"])
             if "enabled" in patch:
                 new_en = bool(patch["enabled"])
                 if new_en and not item.get("enabled"):
@@ -525,6 +554,10 @@ class PatrolSchedulerService:
             multi_res = self.api.config_set("_多图巡航航线", multi_sel)
             if isinstance(multi_res, dict) and multi_res.get("ok") is False:
                 raise RuntimeError(str(multi_res.get("error") or "设置多图航线失败"))
+            if item.get("loop_count") is not None:
+                loop_res = self.api.config_set("巡航循环次数", int(item["loop_count"]))
+                if isinstance(loop_res, dict) and loop_res.get("ok") is False:
+                    raise RuntimeError(str(loop_res.get("error") or "设置巡航循环次数失败"))
             start_res = self.api.command("start", expected_patrol=(first_mid, first_rids))
             if not start_res.get("ok"):
                 raise RuntimeError(str(start_res.get("error") or "启动巡航失败"))

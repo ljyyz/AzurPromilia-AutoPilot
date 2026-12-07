@@ -687,7 +687,11 @@ def _build_chat_tools(readonly: bool) -> list[dict[str, Any]]:
                             },
                             "wait_for_completion": {
                                 "type": "boolean",
-                                "description": "是否等待整批路线跑完再汇总日志（默认 true；若用户只想启动挂机无需等待可传 false）。",
+                                "description": "是否等待整批路线跑完再汇总日志（默认 true；若用户只想启动挂机或无限循环无需等待可传 false）。",
+                            },
+                            "loop_count": {
+                                "type": "integer",
+                                "description": "循环执行轮数：默认 1（单轮），2~999=循环指定轮数，0=无限循环（为 0 时自动以非阻塞方式启动）。",
                             },
                             "timeout_seconds": {
                                 "type": "integer",
@@ -1468,36 +1472,60 @@ class RouteDoctorService:
         sel_res = self.api.config_set("地图", map_id, patrol_routes=[route_id])
         if not sel_res.get("ok"):
             return {"ok": False, "error": f"切图/选线失败：{sel_res.get('error')}"}
-        # 隔离多图选择，避免单条验证跑完误切到另一张图
+        # 隔离多图选择与循环次数，避免单条验证跑完误切到另一张图或进入无限循环
         multi_res = self.api.config_set("_多图巡航航线", {map_id: [route_id]})
         if isinstance(multi_res, dict) and multi_res.get("ok") is False:
             return {"ok": False, "error": f"写入单图选择失败：{multi_res.get('error')}"}
+        orig_loop = None
+        if callable(getattr(self.api, "config_schema", None)):
+            try:
+                for cat in (self.api.config_schema() or {}).get("categories") or []:
+                    for it in (cat or {}).get("items") or []:
+                        if isinstance(it, dict) and it.get("key") == "巡航循环次数":
+                            orig_loop = it.get("value")
+                            break
+            except Exception:
+                orig_loop = None
+        if orig_loop not in (None, 1):
+            self.api.config_set("巡航循环次数", 1)
         start_res = self.api.command("start", expected_patrol=(map_id, [route_id]))
         if not start_res.get("ok"):
+            if orig_loop not in (None, 1):
+                try:
+                    self.api.config_set("巡航循环次数", orig_loop)
+                except Exception:
+                    pass
             return {"ok": False, "error": f"启动实飞失败：{start_res.get('error')}"}
 
         started = False
         timed_out = False
         run_start_wall = time.time()
         t0 = time.monotonic()
-        while time.monotonic() - t0 < timeout_s:
-            if chat.cancel_event.is_set():
+        try:
+            while time.monotonic() - t0 < timeout_s:
+                if chat.cancel_event.is_set():
+                    try:
+                        self.api.command("stop")
+                    except Exception:
+                        pass
+                    return {"ok": False, "cancelled": True, "error": "用户已停止对话，已发送巡航停止指令"}
+                time.sleep(poll_s)
+                cur = runtime.snapshot()
+                info = cur.get("info") or {}
+                wp = info.get("当前航点") or ""
+                chat.current_action = f"实飞验证 {route_id}（{wp} · {int(time.monotonic() - t0)}s）"
+                if cur.get("running") or cur.get("preparing"):
+                    started = True
+                elif started or (time.monotonic() - t0) >= max(poll_s * 3.0, 15.0):
+                    break
+            else:
+                timed_out = True
+        finally:
+            if orig_loop not in (None, 1):
                 try:
-                    self.api.command("stop")
+                    self.api.config_set("巡航循环次数", orig_loop)
                 except Exception:
                     pass
-                return {"ok": False, "cancelled": True, "error": "用户已停止对话，已发送巡航停止指令"}
-            time.sleep(poll_s)
-            cur = runtime.snapshot()
-            info = cur.get("info") or {}
-            wp = info.get("当前航点") or ""
-            chat.current_action = f"实飞验证 {route_id}（{wp} · {int(time.monotonic() - t0)}s）"
-            if cur.get("running") or cur.get("preparing"):
-                started = True
-            elif started or (time.monotonic() - t0) >= max(poll_s * 3.0, 15.0):
-                break
-        else:
-            timed_out = True
 
         elapsed = round(time.monotonic() - t0, 1)
         runs = summarize_latest_route_runs(
@@ -1578,8 +1606,17 @@ class RouteDoctorService:
         multi_sel = {mid: list(rids) for mid, rids in resolved_plan}
 
         wait_flag = args.get("wait_for_completion")
-        wait_for_completion = True if wait_flag is None else bool(wait_flag)
-        default_timeout = max(600, min(5400, total_routes * 360))
+        loop_count_raw = args.get("loop_count")
+        loop_count: int | None = None
+        if loop_count_raw is not None and type(loop_count_raw) is not bool:
+            loop_count = max(0, min(999, int(loop_count_raw)))
+        if loop_count == 0:
+            # 无限循环不可阻塞等待结束，自动改为启动后返回
+            wait_for_completion = False
+        else:
+            wait_for_completion = True if wait_flag is None else bool(wait_flag)
+        effective_rounds = loop_count if (loop_count is not None and loop_count > 0) else 1
+        default_timeout = max(600, min(7200, total_routes * effective_rounds * 360))
         timeout_s = max(180, min(7200, int(args.get("timeout_seconds") or default_timeout)))
         poll_s = float(getattr(self, "_poll_interval_s", 3.0))
 
@@ -1592,6 +1629,10 @@ class RouteDoctorService:
         multi_res = self.api.config_set("_多图巡航航线", multi_sel)
         if isinstance(multi_res, dict) and multi_res.get("ok") is False:
             return {"ok": False, "error": f"设置多图巡航航线失败：{multi_res.get('error')}"}
+        if loop_count is not None:
+            loop_res = self.api.config_set("巡航循环次数", loop_count)
+            if isinstance(loop_res, dict) and loop_res.get("ok") is False:
+                return {"ok": False, "error": f"设置循环轮数失败：{loop_res.get('error')}"}
 
         start_res = self.api.command("start", expected_patrol=(first_mid, first_rids))
         if not start_res.get("ok"):
