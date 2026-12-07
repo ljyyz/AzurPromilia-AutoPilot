@@ -102,14 +102,15 @@ def detect_kibo_nameplates(
         return []
     tmpl_bgr, tmpl_mask = tmpl_pair
     fh, fw = frame.shape[:2]
+    max_y1 = int(round(fh * (2.0 / 3.0))) if fh >= 360 else fh
     if roi is not None and fw >= 640 and fh >= 360:
         x0 = max(0, int(round(fw * roi[0])))
         y0 = max(0, int(round(fh * roi[1])))
         x1 = min(fw, int(round(fw * roi[2])))
-        y1 = min(fh, int(round(fh * roi[3])))
+        y1 = min(max_y1, int(round(fh * roi[3])))
     else:
-        # 默认全屏时直接裁掉底部纯 HUD 死区（左下角 + 角色血条 + 右下技能栏），减小整帧计算开销
-        x0, y0, x1, y1 = 0, 0, fw, (int(round(fh * 0.88)) if fh >= 360 else fh)
+        # 屏蔽画面下半 1/3 区域（仅保留顶部 0%~66.7%），防止底部我方血条/技能栏红光误检为敌方血条
+        x0, y0, x1, y1 = 0, 0, fw, max_y1
     sub = frame[y0:y1, x0:x1]
     if sub.size == 0:
         return []

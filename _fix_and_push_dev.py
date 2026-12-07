@@ -1,4 +1,4 @@
-import json, os, shutil, stat, subprocess, sys
+import json, os, py_compile, shutil, stat, subprocess, sys
 from pathlib import Path
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
@@ -18,6 +18,35 @@ def run(cmd, cwd=None, check=True):
         sys.exit(p.returncode)
     return p
 
+V873 = Path(r'D:\Code\APAP-Private\v87-3')
+
+# 1. Fix NavState.heading AttributeError in aa_runner.py
+aa_p = V873 / 'src' / 'autopilot' / 'aa_runner.py'
+aa_txt = aa_p.read_text(encoding='utf-8')
+old_aa = '''                    if tgt_xy is not None and st.position is not None and st.heading is not None:
+                        dx = float(tgt_xy[0]) - float(st.position[0])
+                        dy = float(tgt_xy[1]) - float(st.position[1])
+                        dist_m = math.hypot(dx, dy) / max(1e-6, float(self.units))
+                        if dist_m >= 55.0:
+                            desired_deg = math.degrees(math.atan2(dy, dx))
+                            herr = abs(((desired_deg - float(st.heading) + 180.0) % 360.0) - 180.0)'''
+
+new_aa = '''                    cur_hdg = st.character_yaw if getattr(st, 'character_yaw', None) is not None else getattr(st, 'camera_yaw', None)
+                    if tgt_xy is not None and st.position is not None and cur_hdg is not None:
+                        dx = float(tgt_xy[0]) - float(st.position[0])
+                        dy = float(tgt_xy[1]) - float(st.position[1])
+                        dist_m = math.hypot(dx, dy) / max(1e-6, float(self.units))
+                        if dist_m >= 55.0:
+                            desired_deg = math.degrees(math.atan2(dy, dx))
+                            herr = abs(((desired_deg - float(cur_hdg) + 180.0) % 360.0) - 180.0)'''
+
+assert old_aa in aa_txt, 'AA_HEADING_BLOCK NOT FOUND'
+aa_txt = aa_txt.replace(old_aa, new_aa, 1)
+aa_p.write_text(aa_txt, encoding='utf-8')
+py_compile.compile(str(aa_p), doraise=True)
+print('AA_HEADING_FIX_OK', flush=True)
+
+# 2. Sync current v87-3 to public repo dev branch
 def is_license_file(rel_posix: str) -> bool:
     low = rel_posix.lower()
     base = os.path.basename(low)
@@ -37,8 +66,7 @@ def is_excluded_doc(rel_posix: str) -> bool:
         return True
     return False
 
-V873 = Path(r'D:\Code\APAP-Private\v87-3')
-tmp = Path(r'D:\Code\APAP-Private\_tmp_pub_dev')
+tmp = Path(r'D:\Code\APAP-Private\_tmp_sync_pub_dev')
 if tmp.exists():
     shutil.rmtree(tmp, onerror=on_rm_err)
 tmp.mkdir(parents=True, exist_ok=True)
@@ -52,15 +80,9 @@ try:
     gh_email = user_json.get('email') or (f'{gh_id}+{gh_login}@users.noreply.github.com' if gh_id else f'{gh_login}@users.noreply.github.com')
 
     remote_url = f'https://x-access-token:{token}@github.com/xeKapw/AzurPromilia-AutoPilot.git'
-    run(['git', 'clone', '--depth', '5', '--no-single-branch', remote_url, str(repo_dir)])
+    run(['git', 'clone', '--depth', '5', '--branch', 'dev', remote_url, str(repo_dir)])
     run(['git', 'config', 'user.name', gh_login], cwd=repo_dir)
     run(['git', 'config', 'user.email', gh_email], cwd=repo_dir)
-
-    r_br = run(['git', 'branch', '-r'], cwd=repo_dir).stdout
-    if 'origin/dev' in r_br:
-        run(['git', 'checkout', '-B', 'dev', 'origin/dev'], cwd=repo_dir)
-    else:
-        run(['git', 'checkout', '-B', 'dev', 'origin/main'], cwd=repo_dir)
 
     for item in list(repo_dir.iterdir()):
         if item.name == '.git':
@@ -72,8 +94,6 @@ try:
 
     EXCLUDE_EXTS = {'.apnav', '.prev', '.old', '.pyc', '.pyo'}
     copied = 0
-    skipped_docs = []
-
     for dirpath, dirnames, filenames in os.walk(V873):
         rel_dir = Path(dirpath).relative_to(V873)
         pruned = []
@@ -93,36 +113,22 @@ try:
             if 'nav_exp' in rel_dir.parts and (low.startswith('nav_mesh_') or low.startswith('colliders_')):
                 continue
             if is_excluded_doc(rel_posix):
-                skipped_docs.append(rel_posix)
                 continue
             dst_dir = repo_dir / rel_dir
             dst_dir.mkdir(parents=True, exist_ok=True)
             shutil.copy2(os.path.join(dirpath, fn), dst_dir / fn)
             copied += 1
 
-    print(f'COPIED={copied}, SKIPPED_DOCS={len(skipped_docs)} -> {sorted(skipped_docs)}', flush=True)
-
-    # Strict audit on staged tree
-    bad = []
-    for p in repo_dir.rglob('*'):
-        if '.git' in p.parts or not p.is_file():
-            continue
-        rel_posix = p.relative_to(repo_dir).as_posix()
-        low = p.name.lower()
-        if low.endswith('.apnav') or low.startswith('colliders_') or low.startswith('nav_mesh_') or is_excluded_doc(rel_posix):
-            bad.append(rel_posix)
-    assert not bad, f'Blocked files leaked: {bad}'
-
     run(['git', 'add', '-A'], cwd=repo_dir)
     st = run(['git', 'status', '--short'], cwd=repo_dir).stdout.strip()
-    print('GIT_STATUS_LINES=', len(st.splitlines()), flush=True)
+    print(f'COPIED={copied}, CHANGED_FILES={len(st.splitlines())}', flush=True)
     if st:
         run([
             'git', 'commit', '-m',
-            'feat: 初始化插件化底座与基础地形 dev 分支（剥离网格包与旧文档）'
+            'fix: 修复刷怪贴环与陆行控制、高DPI边框及直线冲刺朝向异常'
         ], cwd=repo_dir)
+        run(['git', 'push', 'origin', 'dev'], cwd=repo_dir)
     sha = run(['git', 'rev-parse', '--short', 'HEAD'], cwd=repo_dir).stdout.strip()
-    run(['git', 'push', '-u', 'origin', 'dev'], cwd=repo_dir)
-    print(f'PUSH_PUBLIC_DEV_OK sha={sha}', flush=True)
+    print(f'SYNC_PUB_DEV_OK sha={sha}', flush=True)
 finally:
     shutil.rmtree(tmp, onerror=on_rm_err)

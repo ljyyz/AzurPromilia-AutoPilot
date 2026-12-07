@@ -2600,13 +2600,14 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                 if pulse_ok:
                     wp_tgt = getattr(self.brain, 'target', None)
                     tgt_xy = getattr(wp_tgt, 'xy', None)
-                    if tgt_xy is not None and st.position is not None and st.heading is not None:
+                    cur_hdg = st.character_yaw if getattr(st, 'character_yaw', None) is not None else getattr(st, 'camera_yaw', None)
+                    if tgt_xy is not None and st.position is not None and cur_hdg is not None:
                         dx = float(tgt_xy[0]) - float(st.position[0])
                         dy = float(tgt_xy[1]) - float(st.position[1])
                         dist_m = math.hypot(dx, dy) / max(1e-6, float(self.units))
                         if dist_m >= 55.0:
                             desired_deg = math.degrees(math.atan2(dy, dx))
-                            herr = abs(((desired_deg - float(st.heading) + 180.0) % 360.0) - 180.0)
+                            herr = abs(((desired_deg - float(cur_hdg) + 180.0) % 360.0) - 180.0)
                             if herr <= 12.0:
                                 if self._sprint_tap('shift'):
                                     self._sprint_last_at = now

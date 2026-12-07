@@ -159,7 +159,9 @@ class WgcCapture:
                 crop_x, crop_y = 0, 0
             elif frame.width >= before.width and frame.height >= before.height:
                 import win32gui
-                wl, wt, wr, wb = win32gui.GetWindowRect(self.geometry.hwnd)
+                from src.interaction.mouse import physical_dpi_context
+                with physical_dpi_context():
+                    wl, wt, wr, wb = win32gui.GetWindowRect(self.geometry.hwnd)
                 if (wr - wl) == frame.width and (wb - wt) == frame.height:
                     crop_x = before.screen_left - wl
                     crop_y = before.screen_top - wt
