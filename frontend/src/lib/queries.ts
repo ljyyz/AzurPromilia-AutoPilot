@@ -17,6 +17,7 @@ import { useRouteDraft } from '@/stores/routeDraft'
 import { ConfigWriteQueue, type ConfigValue } from './config-writes'
 import type {
   AppearanceSettings,
+  ChildSessionStatus,
   ConfigItem,
   ConfigSchema,
   ConfigWriteResponse,
@@ -297,6 +298,51 @@ export const useOpenOutput = () => useMutation({ mutationFn: api.openOutput })
 export function useAppRestart() {
   return useMutation({ mutationKey: ['app-restart'], mutationFn: api.restartApp })
 }
+
+const childSessionKey = ['child-session'] as const
+const childSessionMutationKey = ['child-session-action'] as const
+const childSessionRuntimeKeys = [['health'], ['gates'], ['config-schema'], ['config'], ['maps']]
+
+export function useChildSessionStatus() {
+  return useQuery({
+    queryKey: childSessionKey,
+    queryFn: api.childSessionStatus,
+    refetchInterval: 3_000,
+    retry: false,
+  })
+}
+
+type ChildSessionMutationResult = ChildSessionStatus | Awaited<ReturnType<typeof api.childSessionLaunchGame>>
+
+function useChildSessionMutation<TInput, TResult extends ChildSessionMutationResult>(
+  name: string,
+  mutationFn: (input: TInput) => Promise<TResult>,
+  affectsRuntime = false,
+) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationKey: [...childSessionMutationKey, name],
+    mutationFn,
+    retry: false,
+    onSettled: async (data) => {
+      if (data && 'state' in data) {
+        await qc.cancelQueries({ queryKey: childSessionKey })
+        qc.setQueryData<ChildSessionStatus>(childSessionKey, data)
+      }
+      const keys = affectsRuntime ? [childSessionKey, ...childSessionRuntimeKeys] : [childSessionKey]
+      await Promise.all(keys.map((queryKey) => qc.invalidateQueries({ queryKey })))
+    },
+  })
+}
+
+export const useChildSessionSetMode = () => useChildSessionMutation('mode', api.childSessionSetMode, true)
+export const useChildSessionSaveConfig = () => useChildSessionMutation('config', api.childSessionSaveConfig)
+export const useChildSessionRepair = () => useChildSessionMutation('repair', api.childSessionRepair, true)
+export const useChildSessionConnect = () => useChildSessionMutation('connect', api.childSessionConnect, true)
+export const useChildSessionDisconnect = () => useChildSessionMutation('disconnect', api.childSessionDisconnect, true)
+export const useChildSessionPreview = () => useChildSessionMutation('preview', api.childSessionPreview)
+export const useChildSessionLaunchGame = () => useChildSessionMutation('launch-game', api.childSessionLaunchGame)
+export const useChildSessionPending = () => useIsMutating({ mutationKey: childSessionMutationKey }) > 0
 
 export const useMaps = () => useQuery({ queryKey: ['maps'], queryFn: api.maps, staleTime: Infinity })
 
@@ -944,6 +990,42 @@ export function useRouteCheck(mid: string) {
 
 export const useRouteImport = (mid: string) =>
   useMutation({ mutationFn: (document: unknown) => api.routeImport(mid, document) })
+
+export function useRouteFolderManage(mid: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: { action: 'create' | 'rename' | 'delete'; name: string; new_name?: string; delete_routes?: boolean }) => {
+      if (isTaskActive(useEngine.getState().snapshot) || useEngine.getState().snapshot.recording_active) {
+        throw new Error('请停止任务后管理文件夹。')
+      }
+      return api.routeFolderManage(mid, payload)
+    },
+    onSuccess: (result) => {
+      if (result.readonly) return
+      qc.setQueryData(['routes', mid], result)
+      void qc.invalidateQueries({ queryKey: ['config'] })
+      void qc.invalidateQueries({ queryKey: ['viewer', mid] })
+    },
+  })
+}
+
+export function useRoutesFolderAssign(mid: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: { route_ids: string[]; folder: string }) => {
+      if (isTaskActive(useEngine.getState().snapshot) || useEngine.getState().snapshot.recording_active) {
+        throw new Error('请停止任务后移动路线文件夹。')
+      }
+      return api.routesFolderAssign(mid, payload.route_ids, payload.folder)
+    },
+    onSuccess: (result) => {
+      if (result.readonly) return
+      qc.setQueryData(['routes', mid], result)
+      void qc.invalidateQueries({ queryKey: ['config'] })
+      void qc.invalidateQueries({ queryKey: ['viewer', mid] })
+    },
+  })
+}
 
 export const useAppearance = () =>
   useQuery({

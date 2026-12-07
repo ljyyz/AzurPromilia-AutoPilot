@@ -1003,6 +1003,7 @@ class AutopilotPatrolRunner:
         if self.brain.cursor < len(self.route) and self.route[self.brain.cursor].get('ground_arrival'):
             self.cursor = self.brain.cursor
             return self._ground_handoff()
+        self._pre_capture_heartbeat(now)
         frame, stamp = self._timed("capture", self._capture, now)
         self._control_frame_stamp = stamp if frame is not None else None
         if frame is not None:
@@ -1147,6 +1148,10 @@ class AutopilotPatrolRunner:
         elif actual and not believed:
             self.act.release()
             self._event(dict(event="stray_hold_released", at=now))
+
+    def _pre_capture_heartbeat(self, now):
+        """子会话/高负载下子类可在截屏前对已持有的 W 主动保活，避免单帧抖动撞上 1.8s 看门狗硬墙。"""
+        return None
 
     def _capture(self, now):
         try:

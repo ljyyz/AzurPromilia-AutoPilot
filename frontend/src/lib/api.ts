@@ -1,5 +1,7 @@
 import type {
   HealthStatus,
+  ChildSessionConfig,
+  ChildSessionStatus,
   SpecialKiboAlarmSettings,
   ManualRecording,
   ObservationDelta,
@@ -101,6 +103,14 @@ const get = <T>(path: string) => request<T>(path)
 const post = <T>(path: string, body?: unknown) => request<T>(path, { method: 'POST', body: JSON.stringify(body ?? {}) })
 
 export const api = {
+  childSessionStatus: () => get<ChildSessionStatus>('/api/child-session/status'),
+  childSessionSetMode: (body: Pick<ChildSessionConfig, 'mode'>) => post<ChildSessionStatus>('/api/child-session/mode', body),
+  childSessionSaveConfig: (body: Partial<ChildSessionConfig>) => post<ChildSessionStatus>('/api/child-session/config', body),
+  childSessionRepair: () => post<ChildSessionStatus>('/api/child-session/repair'),
+  childSessionConnect: (body: { show_preview?: boolean; auto_launch_game?: boolean | null }) => post<ChildSessionStatus>('/api/child-session/connect', body),
+  childSessionDisconnect: (body: { logoff?: boolean | null }) => post<ChildSessionStatus>('/api/child-session/disconnect', body),
+  childSessionPreview: (body: { visible: boolean; read_only?: boolean }) => post<ChildSessionStatus>('/api/child-session/preview', body),
+  childSessionLaunchGame: (body: { exe_path?: string }) => post<{ ok: boolean; pid?: number; message?: string }>('/api/child-session/launch-game', body),
   environment: () => get<EnvironmentStatus>('/api/environment'),
   resourceSetup: () => get<ResourceSetupStatus>('/api/setup/resources'),
   resourceSetupStart: (packageIds: string[], source?: string) => post<ResourceSetupStatus>('/api/setup/resources/start', source ? { package_ids: packageIds, source } : { package_ids: packageIds }),
@@ -291,6 +301,16 @@ export const api = {
     post<RouteStoreResponse>(`/api/maps/${mid}/routes/reset`, { route_id }),
   routeDelete: (mid: string, rid: string) =>
     request<RouteStoreResponse>(`/api/maps/${mid}/routes/${encodeURIComponent(rid)}`, { method: 'DELETE' }),
+  routeFolderManage: (
+    mid: string,
+    payload: { action: 'create' | 'rename' | 'delete'; name: string; new_name?: string; delete_routes?: boolean },
+  ) => post<RouteStoreResponse>(`/api/maps/${mid}/route-folders`, payload),
+  routesFolderAssign: (mid: string, route_ids: string[], folder: string) =>
+    post<RouteStoreResponse>(`/api/maps/${mid}/routes/folder`, { route_ids, folder }),
+  routeHubRouteMeta: (hubId: string) =>
+    get<{ ok: boolean; folder_id: string; folder_title: string; author: string; title: string }>(
+      `/api/routehub/route-meta/${encodeURIComponent(hubId)}`,
+    ),
   routeGenerate: (mid: string, scope: 'pending' | 'all') =>
     post<RoutePreviewResponse>(`/api/maps/${mid}/routes/generate`, { scope }),
   routeFromReport: (mid: string, run_id: string, route_id: string) =>

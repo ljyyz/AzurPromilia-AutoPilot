@@ -131,6 +131,22 @@ MAP_DRAG_START_CANDIDATES_1080P = (
     (700, 650),
     (1200, 400),
 )
+#: 每日 04:00 月卡 / 获得物品等“点击任意位置领取/继续”弹窗的特征词与安全点击区（避开屏幕正中间）。
+DAILY_CLAIM_OVERLAY_OCR_REGION = (0.12, 0.12, 0.88, 0.96)
+#: 第二段奖励结算画面顶部居中“获得”标题区域（实测 1080p 位于 center=(0.500, 0.323)，conf≈0.997）。
+DAILY_REWARD_TITLE_OCR_REGION = (0.35, 0.22, 0.65, 0.42)
+DAILY_CLAIM_OVERLAY_KEYWORDS = (
+    '累计订阅剩余', '订阅剩余', '今日订阅配送', '订阅配送',
+    '点击任意处', '点击任意', '任意位置', '点击屏幕', '点击空白', '点击继续', '点击关闭',
+    '轻触屏幕', '轻触任意', '月卡', '每日领取', '获得物品', '恭喜获得', '领取成功',
+)
+DAILY_REWARD_EXACT_TITLES = frozenset(('获得', '获得物品', '恭喜获得'))
+#: 偏离屏幕正中间的安全点击候选（相对坐标）：优先左下留白区 (346, 929 @1080p)，
+#: 若被巡航 HUD 覆盖则退到右上内侧留白区 (1574, 238 @1080p)，绝不点 (0.5, 0.5) 正中。
+DAILY_CLAIM_SAFE_CLICK_REL_CANDIDATES = (
+    (0.18, 0.86),
+    (0.82, 0.22),
+)
 
 
 def _without_patrol_hud(method):
@@ -428,7 +444,8 @@ class SpecialKiboScanTask(BaseGameTask):
             "_单次运行时长上限(秒)": 7200,
             "_检测间隔(秒)": 0.12,
             "巡航航线": [],
-            "_全图巡航时长上限(秒)": 3600,
+            "巡航循环次数": 1,
+            "_全图巡航时长上限(秒)": 7200,
             "急停热键": "",
             "启动热键": "",
             "按键_地图": "m",
@@ -526,6 +543,7 @@ class SpecialKiboScanTask(BaseGameTask):
             "_检测间隔(秒)": "巡航过程中小地图雷达画面的检测采样间隔。",
             "_巡航航线选择": self.tr("选择本次巡航需要飞行的航线。留空则按默认顺序依次执行当前地图的所有航线。"),
             "巡航航线": self.tr("选择本次巡航需要飞行的航线。留空则按默认顺序依次执行当前地图的所有航线。"),
+            "巡航循环次数": "整轮巡航（含跨图联跑）连续执行的轮数：1=跑 1 轮（默认），2~999=循环指定轮数，0=无限循环直到手动停止或触发急停热键。",
             "_全图巡航时长上限(秒)": self.tr("全地图连续巡航的总执行时间保护上限。"),
             "急停热键": self.tr("全局紧急停止快捷键。按下后立即停止飞行并释放所有按键（建议设置为常用空闲功能键如 Pause 或 F8）。"),
             "启动热键": self.tr("全局开始任务快捷键。按下后在空闲状态下直接启动当前已选任务（建议设置为空闲功能键如 F7 或 Ctrl+F7）。"),
@@ -590,6 +608,7 @@ class SpecialKiboScanTask(BaseGameTask):
             "起飞方式": {"type": "drop_down", "options": ["连续跳跃", "长按跳跃"]},
             '_起飞方式已确认': {"hidden": True},
             "巡航航线": {"type": "multi_selection", "options": route_options or ["（航线库为空）"]},
+            "巡航循环次数": {"min": 0, "max": 999, "step": 1},
             "急停热键": {"type": "hotkey"},
             "启动热键": {"type": "hotkey"},
             "按键_地图": {"type": "game_key"},
@@ -1254,32 +1273,69 @@ class SpecialKiboScanTask(BaseGameTask):
                     if mid == cur_mid or target_name == cur_map_name:
                         continue
                     map_queue.append((mid, target_name, [str(r) for r in rids if isinstance(r, str) and r]))
-            if len(map_queue) >= 2:
-                orig_map = self.config.get("地图")
-                orig_routes = list(self.config.get("巡航航线") or [])
-                orig_mask = self.config.get("小地图图标遮挡掩膜", False)
-                exp_prefs = self.config.get("_地图探索偏好")
-                try:
-                    for idx, (target_mid, target_map, rids) in enumerate(map_queue):
-                        if self.exit_event.is_set() or not getattr(self, 'enabled', True):
-                            break
-                        if idx > 0:
-                            self.log_info(f"跨地图联跑：切换至「{target_map}」（{len(rids)} 条线路）")
-                            self._reset_run()
-                        self.config["地图"] = target_map
-                        self.config["巡航航线"] = list(rids)
-                        pref = exp_prefs.get(target_mid) if isinstance(exp_prefs, dict) and target_mid in exp_prefs else None
-                        if isinstance(pref, dict) and isinstance(pref.get("mask"), bool):
-                            self.config["小地图图标遮挡掩膜"] = pref["mask"]
-                        elif idx > 0:
-                            self.config["小地图图标遮挡掩膜"] = False
-                        self._run_short_patrol(full_map=True)
-                finally:
-                    self.config["地图"] = orig_map
-                    self.config["巡航航线"] = orig_routes
-                    self.config["小地图图标遮挡掩膜"] = orig_mask
+            raw_loop = self.config.get("巡航循环次数", 1)
+            if is_single_override or type(raw_loop) is bool:
+                loop_count = 1
             else:
-                self._run_short_patrol(full_map=True)
+                try:
+                    loop_count = max(0, min(999, int(raw_loop)))
+                except (TypeError, ValueError):
+                    loop_count = 1
+
+            is_multi_map = len(map_queue) >= 2
+            is_looping = (loop_count == 0 or loop_count > 1) and not is_single_override
+            orig_map = self.config.get("地图")
+            orig_routes = list(self.config.get("巡航航线") or [])
+            orig_mask = self.config.get("小地图图标遮挡掩膜", False)
+            exp_prefs = self.config.get("_地图探索偏好")
+            round_num = 0
+            try:
+                while True:
+                    if self.exit_event.is_set() or not getattr(self, 'enabled', True):
+                        break
+                    round_num += 1
+                    if is_looping:
+                        round_label = (
+                            f"第 {round_num} 轮（无限循环）"
+                            if loop_count == 0
+                            else f"第 {round_num}/{loop_count} 轮"
+                        )
+                        self.info_set("循环轮次", round_label)
+                        if round_num > 1:
+                            self.log_info(
+                                f"巡航循环：开始{round_label}（{'跨图 ' + str(len(map_queue)) + ' 张' if is_multi_map else '单图'}）",
+                                notify=True,
+                            )
+                            self.sleep(2.0)
+                            if self.exit_event.is_set() or not getattr(self, 'enabled', True):
+                                break
+                            self._reset_run()
+                    if is_multi_map:
+                        for idx, (target_mid, target_map, rids) in enumerate(map_queue):
+                            if self.exit_event.is_set() or not getattr(self, 'enabled', True):
+                                break
+                            if idx > 0:
+                                self.log_info(f"跨地图联跑：切换至「{target_map}」（{len(rids)} 条线路）")
+                                self._reset_run()
+                            self.config["地图"] = target_map
+                            self.config["巡航航线"] = list(rids)
+                            pref = exp_prefs.get(target_mid) if isinstance(exp_prefs, dict) and target_mid in exp_prefs else None
+                            if isinstance(pref, dict) and isinstance(pref.get("mask"), bool):
+                                self.config["小地图图标遮挡掩膜"] = pref["mask"]
+                            elif idx == 0:
+                                self.config["小地图图标遮挡掩膜"] = orig_mask
+                            else:
+                                self.config["小地图图标遮挡掩膜"] = False
+                            self._run_short_patrol(full_map=True)
+                    else:
+                        self._run_short_patrol(full_map=True)
+                    if loop_count > 0 and round_num >= loop_count:
+                        break
+            finally:
+                self.config["地图"] = orig_map
+                self.config["巡航航线"] = orig_routes
+                self.config["小地图图标遮挡掩膜"] = orig_mask
+                self.info.pop("循环轮次", None)
         except NavigationError as exc:
             self._position_verified = False
             self.log_info(f"任务停止: {exc}", notify=True)
@@ -1338,7 +1394,9 @@ class SpecialKiboScanTask(BaseGameTask):
             raise NavigationError(resolution_failure)
         deadline = getattr(self, "_patrol_deadline", None)
         if deadline is not None and time.perf_counter() >= deadline:
-            raise NavigationError("短巡航 600 秒时间预算用尽")
+            started = getattr(self, "_patrol_started", None)
+            limit_s = int(round(deadline - started)) if isinstance(started, (int, float)) else 600
+            raise NavigationError(f"巡航时间预算用尽（上限 {limit_s} 秒）")
         if getattr(self, "_cruise_deadline", None) is not None:
             self._cruise_check_budget()
         pinned = getattr(self, '_recorded_follow_window', None)
@@ -4359,6 +4417,15 @@ class SpecialKiboScanTask(BaseGameTask):
                         self.sleep(.4)
                     if self._open_bigmap():
                         frame, stamp = self._first_fresh_frame()
+                if self._diagnostic_screen(frame, force=True) != "bigmap":
+                    # 若 04:00 月卡或奖励结算等“点击任意位置领取”弹窗挡住了 M 键，
+                    # 先在非屏幕正中的安全留白区点击领取/关闭，再重开一次大地图。
+                    if game_input_allowed(self) and self._patrol_dismiss_daily_claim_overlay(
+                        frame, max_clicks=5, allow_unmatched_fallback=True
+                    ):
+                        frame, stamp = self._first_fresh_frame()
+                        if self._diagnostic_screen(frame, force=True) != "bigmap" and self._open_bigmap():
+                            frame, stamp = self._first_fresh_frame()
                 if self._diagnostic_screen(frame, force=True) != "bigmap":
                     # 区分失焦/缺权限（未切到前台或按 M 被拦截）与真没开出图，便于直接排查。
                     if not game_input_allowed(self):
@@ -7570,10 +7637,13 @@ class SpecialKiboScanTask(BaseGameTask):
                 from src.map.patrol_failure_evidence import PatrolFailureEvidence
                 self._patrol_failure_evidence = PatrolFailureEvidence()
             if full_map:
-                seconds = float(self.config.get("_全图巡航时长上限(秒)", 3600))
+                seconds = float(self.config.get("_全图巡航时长上限(秒)", 7200))
                 if not math.isfinite(seconds) or seconds <= 0:
                     raise NavigationError("全图巡航时长上限 must be a positive finite number")
-                seconds = min(7200., seconds)
+                # 按勾选路线数量自动放宽单图时长上限（每条按 8 分钟留足余量，最高 4 小时），避免多套路线合跑中途触发超时
+                route_count_hint = len(selected_route_cfgs) if isinstance(selected_route_cfgs, list) else 0
+                auto_seconds = max(seconds, float(route_count_hint) * 480.0)
+                seconds = min(14400., auto_seconds)
                 self._patrol_deadline = self._patrol_started + seconds
                 report["limits"] = {"mode": "全地图巡航", "seconds": seconds,
                                     "pulses_per_route": self._patrol_route_pulse_cap,
@@ -8285,6 +8355,22 @@ class SpecialKiboScanTask(BaseGameTask):
                 self._patrol_checkpoint(f"route {route_index} done: {result['status']}")
                 if result['status'] != 'complete':
                     status = result['status']
+                    if (launch is None and game_input_allowed(self)
+                            and not getattr(self, '_patrol_interrupted', False)
+                            and route_retries.get(route_index, 0) < 1
+                            and not self._route_attempt_has_dispatched_or_unknown_actions(
+                                report, altitude_offset, independent_offset)
+                            and self._patrol_dismiss_daily_claim_overlay(
+                                max_clicks=5, allow_unmatched_fallback=False)):
+                        if report.get('routes_failed') and report['routes_failed'][-1] is completed:
+                            report['routes_failed'].pop()
+                        route_retries[route_index] = route_retries.get(route_index, 0) + 1
+                        self.log_info(
+                            f"航线 {self._patrol_active_route_id or route_index} 中途被月卡/任意位置领取弹窗打断，已点击领取并重传重试（1/1）",
+                            notify=True,
+                        )
+                        self._patrol_checkpoint(f"route {route_index} daily claim overlay dismissed; retry 1")
+                        continue
                     if failure is None:
                         return  # Unknown errors, budgets and input faults never dispatch another route.
                     if launch is not None:
@@ -9029,6 +9115,167 @@ class SpecialKiboScanTask(BaseGameTask):
             self._patrol_press_esc(
                 f"start screen is {state.map_level or 'a big map'}")
 
+    def _patrol_has_world_action_hud(self, frame) -> bool:
+        """检查右下角是否显示正常大世界操作键（Space/Shift 或 Q+E+R）。"""
+        if frame is None or getattr(frame, 'ndim', 0) != 3:
+            return False
+        ocr_fn = getattr(self, '_ocr_boxes', None)
+        if not callable(ocr_fn):
+            return False
+        try:
+            br_texts = read_texts(ocr_fn, frame, BOTTOM_RIGHT, min_confidence=0.70)
+        except Exception:
+            return False
+        br_joined = "".join(t for t, _ in br_texts)
+        return (
+            'Space' in br_joined
+            or 'Shift' in br_joined
+            or ('Q' in br_joined and 'E' in br_joined and 'R' in br_joined)
+        )
+
+    def _detect_daily_claim_overlay(self, frame) -> tuple[str, int]:
+        """检测 04:00 订阅月卡（含倒计时）及第二段“获得”结算画面。
+
+        返回 ``(matched_reason, countdown_seconds)``：
+        - 第一段（累计订阅剩余 / 点击任意处领取今日订阅配送(3)）：提取括号内倒计时秒数，供点击前先等待解锁；
+        - 第二段（居中“获得”奖励结算界面，背景模糊无右下角操作键）：仅在非大世界 HUD 时匹配居中标题“获得”。
+        """
+        if frame is None or getattr(frame, 'ndim', 0) != 3:
+            return '', 0
+        if self._diagnostic_screen(frame, force=True) == "bigmap":
+            return '', 0
+        ocr_fn = getattr(self, '_ocr_boxes', None)
+        if not callable(ocr_fn):
+            return '', 0
+        try:
+            texts = read_texts(ocr_fn, frame, DAILY_CLAIM_OVERLAY_OCR_REGION, min_confidence=0.55)
+        except Exception:
+            texts = []
+        joined = "".join(t for t, _ in texts)
+        if joined:
+            for kw in DAILY_CLAIM_OVERLAY_KEYWORDS:
+                if kw in joined:
+                    countdown = 0
+                    m = re.search(r'[（(]\s*([1-9])\s*[)）]', joined)
+                    if m:
+                        try:
+                            countdown = int(m.group(1))
+                        except ValueError:
+                            countdown = 0
+                    return kw, countdown
+        # 第二段“获得”奖励弹窗：右下角无正常大世界操作键，且顶部居中标题区高置信度读到“获得”
+        if not self._patrol_has_world_action_hud(frame):
+            try:
+                title_texts = read_texts(ocr_fn, frame, DAILY_REWARD_TITLE_OCR_REGION, min_confidence=0.80)
+            except Exception:
+                title_texts = []
+            for txt, _ in title_texts:
+                clean = "".join(str(txt or "").split())
+                if clean in DAILY_REWARD_EXACT_TITLES:
+                    return f'reward:{clean}', 0
+        return '', 0
+
+    def _patrol_safe_offcenter_click(self, frame=None) -> tuple[int, int] | None:
+        """在偏离屏幕正中间的安全留白区执行一次左键点击，用于关闭“点击任意位置领取”类弹窗。"""
+        if not game_input_allowed(self):
+            return None
+        h, w = (frame.shape[:2] if (frame is not None and getattr(frame, 'ndim', 0) == 3) else (1080, 1920))
+        if w <= 0 or h <= 0:
+            w, h = 1920, 1080
+        from src.interaction.input_regions import hud_path_blocked
+        hwnd = self.get_game_hwnd()
+        target = None
+        for rx, ry in DAILY_CLAIM_SAFE_CLICK_REL_CANDIDATES:
+            cx, cy = int(round(w * rx)), int(round(h * ry))
+            if not hud_path_blocked(hwnd, (cx, cy)):
+                target = (cx, cy)
+                break
+        if target is None:
+            return None
+        cx, cy = target
+        background = getattr(self, '_background_interaction', None)
+        if background is not None:
+            return target if background.click(cx, cy, delay=.08) else None
+        import win32api
+        from src.interaction.mouse import physical_dpi_context
+        with physical_dpi_context():
+            screen_x, screen_y = win32gui.ClientToScreen(hwnd, (cx, cy))
+            win32api.SetCursorPos((screen_x, screen_y))
+        time.sleep(.04)
+        if not game_input_allowed(self):
+            return None
+        pressed = False
+        try:
+            pressed = bool(click_down(hwnd, cx, cy, before_down=lambda: game_input_allowed(self)))
+            if not pressed:
+                return None
+            time.sleep(.08)
+        finally:
+            if pressed:
+                click_up(hwnd)
+        return target
+
+    def _patrol_dismiss_daily_claim_overlay(self, frame=None, *, max_clicks=5, allow_unmatched_fallback=False) -> bool:
+        """识别并安全点击关闭每日 04:00 订阅月卡（2 段式：先点领订阅，再点关“获得”结算）弹窗。
+
+        - 绝不点击大地图；
+        - 第一段若带倒计时（如“点击任意处领取今日订阅配送(3)”），先等倒计时结束再点击；
+        - 点击位置严格避开屏幕正中间（默认左下留白区 18%, 86%）；
+        - 支持两段式弹窗（第 1 点领月卡 -> 等 1.3s 结算动画 -> 第 2 点关“获得”界面），最多尝试 ``max_clicks`` 次；
+        - ``allow_unmatched_fallback=True`` 仅在按 M 开大地图已失败且画面无正常大世界操作键时启用。
+        """
+        clicked = 0
+        cur_frame = frame
+        for step in range(max(1, int(max_clicks))):
+            if not game_input_allowed(self):
+                break
+            if cur_frame is None:
+                try:
+                    cur_frame, _ = self._first_fresh_frame()
+                except Exception:
+                    break
+            if cur_frame is None or self._diagnostic_screen(cur_frame, force=True) == "bigmap":
+                break
+            matched, countdown = self._detect_daily_claim_overlay(cur_frame)
+            reason = matched
+            if not reason:
+                if (allow_unmatched_fallback and clicked < 2
+                        and not self._is_esc_menu_open(cur_frame)
+                        and not self._patrol_has_world_action_hud(cur_frame)):
+                    reason = 'non_world_blocking_overlay'
+                else:
+                    break
+            flight = getattr(self, '_flight', None)
+            if flight is not None:
+                flight.release_all()
+            if countdown > 0:
+                wait_s = min(4.2, float(countdown) + 0.6)
+                self.log_info(f"检测到月卡领取倒计时（{countdown}s），等待 {wait_s:.1f}s 后点击领取…")
+                self.sleep(wait_s)
+                if not game_input_allowed(self):
+                    break
+            pos = self._patrol_safe_offcenter_click(cur_frame)
+            if pos is None:
+                break
+            clicked += 1
+            report = getattr(self, '_first_report', None)
+            if isinstance(report, dict):
+                report.setdefault('daily_claim_dismissals', []).append({
+                    'step': step + 1,
+                    'reason': reason,
+                    'countdown': countdown,
+                    'click_xy': [pos[0], pos[1]],
+                    'timestamp': time.time(),
+                })
+            self.log_info(
+                f"检测到月卡/奖励领取弹窗（{reason}），已点击非居中安全区 {pos} 领取/关闭（第 {clicked} 次）",
+                notify=(clicked == 1),
+            )
+            # 第一段领月卡后等 1.35s 让第二段“获得”界面完整弹出；关闭“获得”后等 0.9s 恢复大世界
+            self.sleep(0.9 if reason.startswith('reward:') else 1.35)
+            cur_frame = None
+        return clicked > 0
+
     def _patrol_ensure_world_screen(self, *, attempts=3):
         """开局界面确认：大地图残留先 Esc 关掉，直到稳定 world。
 
@@ -9049,11 +9296,18 @@ class SpecialKiboScanTask(BaseGameTask):
                 screen = self._screen_from_frame(frame)
                 frames_stable = frames_stable + 1 if screen == "world" else 0
                 if frames_stable >= 3:
+                    # 屏幕虽归类为 world，但若右下角操作键缺失且命中月卡/领取弹窗关键词，先安全点击关闭
+                    if not self._patrol_has_world_action_hud(frame):
+                        self._patrol_dismiss_daily_claim_overlay(frame, max_clicks=5, allow_unmatched_fallback=False)
                     if attempt:
                         self.log_info(f"world screen confirmed after {attempt} Esc(s)")
                     return True
             is_map = (frame is not None and (screen == "bigmap" or self._patrol_detect_map_screen(frame) is not None))
             if not is_map:
+                if frame is not None and self._patrol_dismiss_daily_claim_overlay(
+                    frame, max_clicks=5, allow_unmatched_fallback=False
+                ):
+                    continue
                 return False
             self.log_info(f"start screen is bigmap; sending Esc to close it "
                           f"(attempt {attempt + 1}/{attempts})")

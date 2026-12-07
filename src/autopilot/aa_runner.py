@@ -1240,7 +1240,15 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                     reason='flight_guard', dispatched=bool(held_seconds > 0), release_confirmed=True,
                 )
         if allow_reset_cancel and hasattr(self.flight, 'reset_cancel'):
+            try:
+                self._drain(strict=False)
+            except Exception:
+                pass
             self.flight.reset_cancel()
+            try:
+                self._drain(strict=False)
+            except Exception:
+                pass
         started = self.clock.perf_counter()
         # 仅在已派发执行过平滑升降（held_seconds > 0）且当前仍在 CRUISE 世界画面时，非阻塞续接剩余秒数；
         # 若为尚未派发（no_dispatch / held_seconds==0），不能盲目塞回队列导致下一拍立刻触发 navigation_interrupted 丢弃整段升降！
@@ -1603,7 +1611,7 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         try:
             receipt = self.act.start_vertical('ascend' if seconds > 0 else 'descend', abs(seconds), token,
                                               active_guard=guarded,
-                                              admission_deadline=self.clock.monotonic()+.1)
+                                              admission_deadline=self.clock.monotonic()+.35)
         except Exception:
             self._abort_vertical('dispatch_exception')
             raise
@@ -1629,6 +1637,16 @@ class AAPatrolRunner(AutopilotPatrolRunner):
             )
         action['down_confirmed'] = True
         record['hold_receipt'] = asdict(receipt)
+        if (receipt.status == 'ended' and getattr(receipt, 'reason', None) == 'dispatch_late'
+                and receipt.release_confirmed and not getattr(self.flight, '_held_keys', None)):
+            self.flight.release_all()
+            self._fallback_vertical_to_stationary(
+                index=index, seconds=seconds, reason='dispatch_late',
+                held_seconds=float(receipt.held_seconds or 0.0),
+                action_id=action_id, is_terrain_boost=is_terrain_boost, record=record,
+                allow_reset_cancel=True,
+            )
+            return
         if (receipt.action_token != token or receipt.requested_seconds != abs(seconds)
                 or receipt.direction != ('ascend' if seconds > 0 else 'descend')
                 or receipt.status != 'active' or not receipt.down_confirmed or not receipt.vertical_owned):
@@ -2719,6 +2737,14 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         if not getattr(self, '_vertical_interrupted', False):
             return super()._exit_brake()
 
+    def _pre_capture_heartbeat(self, now):
+        if not self._before_yaw or not self.act.holding or not self.guard.fresh_positive():
+            return
+        hb = self.act.heartbeat_snapshot()
+        age_hb = hb.get('heartbeat_age')
+        if age_hb is not None and age_hb >= 0.20:
+            self.act.hold(self.clock.perf_counter(), allow_start=False)
+
     def _guard_check(self, now):
         super()._guard_check(now)
         if (self._continuous_turn and isinstance(self.brain, AABrain) and self.brain.phase in ('align', 'pivot', 'cruise')
@@ -2729,10 +2755,10 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         if not self._before_yaw or not self.act.holding:
             return
         if self.guard.fresh_positive():
-            # 直飞不转镜头时主动保活 W 心跳（仍受前台焦点与世界画面守卫严格门控），避免偶发卡顿撞上 0.9s 软释放。
+            # 直飞不转镜头时主动保活 W 心跳（仍受前台焦点与世界画面守卫严格门控），把看门狗裕量拉满至 ~1.6s，避免偶发单帧卡顿误杀。
             hb = self.act.heartbeat_snapshot()
             age_hb = hb.get('heartbeat_age')
-            if age_hb is not None and age_hb >= 0.45:
+            if age_hb is not None and age_hb >= 0.20:
                 self.act.hold(self.clock.perf_counter(), allow_start=False)
             return
         sp = getattr(self, '_scan_pulse', None)

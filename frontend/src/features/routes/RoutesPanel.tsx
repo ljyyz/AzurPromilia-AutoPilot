@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CloudUpload, Copy, Download, Ellipsis, Eraser, Footprints, ListChecks, LocateFixed, Plane, Plus, RotateCcw, Save, Sparkles, Trash2, Upload, Video } from 'lucide-react'
-import { ApiError } from '@/lib/api'
+import { CloudUpload, Copy, Download, Ellipsis, Eraser, Folder, FolderUp, Footprints, ListChecks, LocateFixed, Plane, Plus, RotateCcw, Save, Sparkles, Trash2, Upload, Video } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { api, ApiError } from '@/lib/api'
 import { hasDialog, confirmAction } from '@/lib/dialogs'
 import { departureAltitudeWarnings, isRecordedRoute, shortRouteId } from '@/lib/route-departure'
 import { isTaskActive } from '@/lib/patrol-state'
 import { numericKey, type NumericField } from '@/lib/numeric-edit'
-import { checkPlayback, useConfigItem, useGeometry, useHealth, useMapReadiness, useRecordedEdit, useRecordedFollowPending, useRecordedVerticalPending, useRouteImport, useRoutes, useRouteWrite, useRouteCheck } from '@/lib/queries'
+import { checkPlayback, useConfigItem, useGeometry, useHealth, useMapReadiness, useRecordedEdit, useRecordedFollowPending, useRecordedVerticalPending, useRouteFolderManage, useRouteImport, useRoutes, useRouteWrite, useRouteCheck } from '@/lib/queries'
 import type { RouteDocument, Route } from '@/lib/types'
 import { confirmRouteLeave, copyRoute, newId, numericProblems, useRouteDraft, type MapTool } from '@/stores/routeDraft'
 import { deleteRecordedPoints, routeDocumentVersion, sameRecordedVertical } from '@/lib/recorded-edit'
@@ -35,23 +36,55 @@ export function RoutesPanel() {
   const mid = useUi(s => s.mapId), routeMode = useUi(s => s.routeMode), guide = useUi(s => s.recordingGuide)
   const preferencesReady = useUi(s => s.preferencesReady), modeTouched = useUi(s => s.routeModeTouched)
   const lastRoute = useUi(s => s.lastRoutes[mid]?.route_id)
+  const queryClient = useQueryClient()
   const mapContext = useMapReadiness(mid), routes = useRoutes(mid), health = useHealth(), geometry = useGeometry(mid)
   const write = useRouteWrite(mid), importer = useRouteImport(mid), inspection = useRouteCheck(mid), recordedEdit = useRecordedEdit(mid)
+  const folderManage = useRouteFolderManage(mid)
   const draft = useRouteDraft(), route = draft.route
   const taskLocked = useEngine(s => isTaskActive(s.snapshot) || s.snapshot.recording_active === true)
   const file = useRef<HTMLInputElement>(null)
+  const folderInput = useRef<HTMLInputElement>(null)
   const [message, setMessage] = useState(''), [messageTone, setMessageTone] = useState<'info' | 'error'>('info')
   const [moreOpen, setMoreOpen] = useState(false), [newOpen, setNewOpen] = useState(false)
+  const [newFolderOpen, setNewFolderOpen] = useState(false), [newFolderInput, setNewFolderInput] = useState('')
   const quickScanItem = useConfigItem('快速扫描刷新')
   const quickScanOn = quickScanItem?.value === true
   const allLibrary = useMemo(() => routes.data?.route_store?.routes ?? [], [routes.data])
+  const folders = useMemo(() => {
+    const out: string[] = []
+    const seen = new Set<string>()
+    for (const f of routes.data?.route_store?.folders ?? []) {
+      const c = f.trim()
+      if (c && !seen.has(c)) { seen.add(c); out.push(c) }
+    }
+    for (const r of allLibrary) {
+      const c = (r.folder || '').trim()
+      if (c && !seen.has(c)) { seen.add(c); out.push(c) }
+    }
+    if (route?.folder && route.folder.trim() && !seen.has(route.folder.trim())) {
+      out.push(route.folder.trim())
+    }
+    return out
+  }, [routes.data, allLibrary, route?.folder])
   const library = useMemo(() => {
     const byMode = allLibrary.filter(r => isRecordedRoute(r) === (routeMode === 'record'))
-    if (routeMode === 'edit' && quickScanOn) {
-      const filtered = byMode.filter(r => !/^10[01]0\d\d$/.test(r.id))
-      if (filtered.length > 0) return filtered
-    }
-    return byMode
+    const base =
+      routeMode === 'edit' && quickScanOn
+        ? (() => {
+            const filtered = byMode.filter(r => !/^10[01]0\d\d$/.test(r.id))
+            return filtered.length > 0 ? filtered : byMode
+          })()
+        : byMode
+    return [...base].sort((a, b) => {
+      const fa = (a.folder || '').trim()
+      const fb = (b.folder || '').trim()
+      if (fa !== fb) {
+        if (!fa) return -1
+        if (!fb) return 1
+        return fa.localeCompare(fb, 'zh-CN', { numeric: true, sensitivity: 'base' })
+      }
+      return (a.name || a.id).localeCompare(b.name || b.id, 'zh-CN', { numeric: true, sensitivity: 'base' })
+    })
   }, [allLibrary, routeMode, quickScanOn])
   const readonly = health.data?.readonly !== false || routes.data?.readonly !== false
   const followPending = useRecordedFollowPending()
@@ -225,6 +258,172 @@ export function RoutesPanel() {
     } catch (error) { setMessage(`导入失败，草稿已保留：${error instanceof Error ? error.message : '未知错误'}`) }
     finally { draft.setSaving(false); if (file.current) file.current.value = '' }
   }
+  const importFolderFiles = async (selectedList: FileList | null) => {
+    if (!selectedList || selectedList.length === 0 || busy || readonly) return
+    const jsonFiles = Array.from(selectedList).filter((f) => f.name.toLowerCase().endsWith('.json'))
+    if (jsonFiles.length === 0) {
+      setMessageTone('error')
+      setMessage('所选文件夹中没有找到 .json 路线文件。')
+      if (folderInput.current) folderInput.current.value = ''
+      return
+    }
+    draft.setSaving(true)
+    setMessageTone('info')
+    setMessage(`正在导入文件夹（${jsonFiles.length} 个 JSON 文件）…`)
+    try {
+      const firstRel = (jsonFiles[0] as File & { webkitRelativePath?: string }).webkitRelativePath || ''
+      const rawDirName = firstRel.includes('/') ? firstRel.split('/')[0] : '导入文件夹'
+      const baseFolder = rawDirName.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 52) || '导入文件夹'
+      const allowedMaps = new Set((await api.maps()).map((m) => m.id))
+      const existingByMap = new Map<string, { usedIds: Set<string>; folders: Set<string> }>()
+      const ensureMapState = async (targetMap: string) => {
+        let st = existingByMap.get(targetMap)
+        if (!st) {
+          const store = await api.routes(targetMap)
+          const list = store.route_store?.routes ?? []
+          const fset = new Set<string>(store.route_store?.folders ?? [])
+          for (const r of list) if (r.folder) fset.add(r.folder)
+          st = { usedIds: new Set(list.map((r) => r.id)), folders: fset }
+          existingByMap.set(targetMap, st)
+        }
+        return st
+      }
+      const assignedFolderByMap = new Map<string, string>()
+      const getTargetFolder = async (targetMap: string) => {
+        let chosen = assignedFolderByMap.get(targetMap)
+        if (!chosen) {
+          const st = await ensureMapState(targetMap)
+          chosen = baseFolder
+          let n = 2
+          while (st.folders.has(chosen)) {
+            chosen = `${baseFolder} (${n})`.slice(0, 60)
+            n += 1
+          }
+          st.folders.add(chosen)
+          assignedFolderByMap.set(targetMap, chosen)
+        }
+        return chosen
+      }
+      const allocId = (rawId: unknown, seq: number, usedIds: Set<string>) => {
+        const s = String(rawId || '').trim()
+        const isFactory = /^\d{3,6}$/.test(s) || /^qs-(?:felis|sv)-\d{3}$/.test(s)
+        let candidate = !isFactory && /^[A-Za-z0-9_-]{1,80}$/.test(s) && !usedIds.has(s) ? s : ''
+        if (!candidate) {
+          const stem = s.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) || 'r'
+          const stamp = Date.now().toString(36).slice(-5)
+          candidate = `imp_${stem}_${stamp}_${seq}`.slice(0, 80)
+          let k = 2
+          while (usedIds.has(candidate)) {
+            candidate = `imp_${stem}_${stamp}_${seq}_${k}`.slice(0, 80)
+            k += 1
+          }
+        }
+        usedIds.add(candidate)
+        return candidate
+      }
+
+      const affectedMaps = new Set<string>()
+      let importedCount = 0
+      const failedFiles: string[] = []
+      let seq = 0
+      const validatedEntries: { targetMap: string; route: Route }[] = []
+
+      for (const f of jsonFiles) {
+        if (f.size > 4 * 1024 * 1024) {
+          failedFiles.push(`${f.name}(超过4MiB)`)
+          continue
+        }
+        let parsed: any
+        try {
+          parsed = JSON.parse(await f.text())
+        } catch {
+          failedFiles.push(`${f.name}(JSON无效)`)
+          continue
+        }
+        const docsToImport: { targetMap: string; doc: unknown }[] = []
+        if (parsed && typeof parsed === 'object' && parsed.maps && typeof parsed.maps === 'object') {
+          for (const [mKey, mVal] of Object.entries(parsed.maps as Record<string, any>)) {
+            if (!allowedMaps.has(mKey) || !mVal || typeof mVal !== 'object') continue
+            const rawRoutes = Array.isArray(mVal.routes) ? mVal.routes : Object.values(mVal.routes || {})
+            for (const r of rawRoutes) {
+              if (r && typeof r === 'object') docsToImport.push({ targetMap: mKey, doc: r })
+            }
+          }
+        } else if (parsed && typeof parsed === 'object' && Array.isArray(parsed.routes)) {
+          const tMap = String(parsed.map_id || mid).trim()
+          if (allowedMaps.has(tMap)) {
+            for (const r of parsed.routes) {
+              if (r && typeof r === 'object') docsToImport.push({ targetMap: tMap, doc: r })
+            }
+          }
+        } else if (parsed && typeof parsed === 'object') {
+          const tMap = String(parsed.map_id || mid).trim()
+          if (allowedMaps.has(tMap)) {
+            docsToImport.push({ targetMap: tMap, doc: parsed })
+          } else {
+            failedFiles.push(`${f.name}(不支持的地图:${tMap})`)
+            continue
+          }
+        }
+
+        for (const entry of docsToImport) {
+          try {
+            const checked = await api.routeImport(entry.targetMap, entry.doc)
+            validatedEntries.push({ targetMap: entry.targetMap, route: checked.route })
+          } catch {
+            failedFiles.push(f.name)
+          }
+        }
+      }
+
+      // 按路线名自然排序（001 → 002 → 003…）后写入路线库
+      validatedEntries.sort((a, b) =>
+        (a.route.name || a.route.id).localeCompare(b.route.name || b.route.id, 'zh-CN', { numeric: true, sensitivity: 'base' }),
+      )
+
+      for (const entry of validatedEntries) {
+        try {
+          const st = await ensureMapState(entry.targetMap)
+          const folderName = await getTargetFolder(entry.targetMap)
+          const routeToSave: Route = {
+            ...entry.route,
+            id: allocId(entry.route.id, seq++, st.usedIds),
+            folder: folderName,
+          }
+          delete routeToSave.is_default
+          await api.routeSave(entry.targetMap, routeToSave, false)
+          affectedMaps.add(entry.targetMap)
+          importedCount += 1
+        } catch {
+          failedFiles.push(entry.route.name || entry.route.id)
+        }
+      }
+
+      for (const m of affectedMaps) {
+        await queryClient.invalidateQueries({ queryKey: ['routes', m] })
+      }
+      await queryClient.invalidateQueries({ queryKey: ['config'] })
+
+      const createdNames = Array.from(new Set(assignedFolderByMap.values()))
+      if (importedCount > 0) {
+        setMessageTone('info')
+        setMessage(
+          `已新建文件夹「${createdNames[0] || baseFolder}」并导入 ${importedCount} 条路线` +
+            (failedFiles.length ? `（跳过 ${failedFiles.length} 个文件）` : '。'),
+        )
+        setMoreOpen(false)
+      } else {
+        setMessageTone('error')
+        setMessage(`未能导入有效路线${failedFiles.length ? `（${failedFiles.slice(0, 3).join('、')}）` : ''}。`)
+      }
+    } catch (error) {
+      setMessageTone('error')
+      setMessage(`导入文件夹失败：${error instanceof Error ? error.message : '未知错误'}`)
+    } finally {
+      draft.setSaving(false)
+      if (folderInput.current) folderInput.current.value = ''
+    }
+  }
   const exportFile = async () => {
     if (busy || !draft.commitNumeric()) return
     const current = useRouteDraft.getState().route
@@ -338,7 +537,21 @@ export function RoutesPanel() {
                 <Download className="size-3.5" />
                 导出
               </Button>
+              <Button size="sm" variant="outline" className="col-span-2 h-8 gap-1.5 text-xs" disabled={readonly} onClick={() => folderInput.current?.click()}>
+                <FolderUp className="size-3.5" />
+                导入路线文件夹（自动新建文件夹）
+              </Button>
               <input ref={file} type="file" accept=".json,application/json" aria-label="导入线路 JSON" className="hidden" onChange={event => void importFile(event.target.files?.[0])} />
+              <input
+                ref={folderInput}
+                type="file"
+                multiple
+                // @ts-expect-error webkitdirectory is a non-standard directory picker supported by Chromium/WebView2
+                webkitdirectory=""
+                aria-label="导入路线文件夹"
+                className="hidden"
+                onChange={event => void importFolderFiles(event.target.files)}
+              />
             </div>
           </div>
 
@@ -373,35 +586,105 @@ export function RoutesPanel() {
         <div className="shrink-0 space-y-1.5 px-3 py-1.5">
           <Select aria-label={routeMode === 'record' ? '录制线路库' : '普通线路库'} className="h-8 w-full text-xs" value={route?.id ?? ''} onValueChange={id => void choose(id)} options={[...library.map(r => routeLibraryOption(r)), ...(route && !library.some(r => r.id === route.id) ? [routeLibraryOption(route, true)] : [])]} placeholder="选择线路" />
           {route && (
-            <div className="flex items-center gap-1.5">
-              <span className="shrink-0 rounded-md border bg-muted/60 px-2 py-1 font-mono text-[11px] text-muted-foreground" title={`完整编号：${route.id}`}>{shortRouteId(route.id)}</span>
-              <Input aria-label="线路名称" className="h-8 min-w-0 flex-1 text-xs" maxLength={160} placeholder="输入线路名称" value={route.name} onFocus={() => draft.beginEdit('route:name')} onBlur={() => draft.endEdit('route:name')} onChange={event => draft.edit(r => { r.name = event.target.value }, 'route:name')} />
-              {!recorded && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={route.farm_profile ? 'secondary' : 'outline'}
-                  className="h-8 shrink-0 gap-1 px-2 text-[11px]"
-                  title={route.farm_profile ? '关闭当前线路的刷怪/刷闪工作站模式' : '将当前线路开启为刷怪/刷闪工作站'}
-                  onClick={() =>
-                    draft.edit((r) => {
-                      if (r.farm_profile) {
-                        r.farm_profile = null
-                      } else {
-                        r.farm_profile = {
-                          ...DEFAULT_FARM_PROFILE,
-                          actions: [...DEFAULT_FARM_PROFILE.actions],
-                          refresh_keys: [...DEFAULT_FARM_PROFILE.refresh_keys],
+            <>
+              <div className="flex items-center gap-1.5">
+                <span className="shrink-0 rounded-md border bg-muted/60 px-2 py-1 font-mono text-[11px] text-muted-foreground" title={`完整编号：${route.id}`}>{shortRouteId(route.id)}</span>
+                <Input aria-label="线路名称" className="h-8 min-w-0 flex-1 text-xs" maxLength={160} placeholder="输入线路名称" value={route.name} onFocus={() => draft.beginEdit('route:name')} onBlur={() => draft.endEdit('route:name')} onChange={event => draft.edit(r => { r.name = event.target.value }, 'route:name')} />
+                {!recorded && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={route.farm_profile ? 'secondary' : 'outline'}
+                    className="h-8 shrink-0 gap-1 px-2 text-[11px]"
+                    title={route.farm_profile ? '关闭当前线路的刷怪/刷闪工作站模式' : '将当前线路开启为刷怪/刷闪工作站'}
+                    onClick={() =>
+                      draft.edit((r) => {
+                        if (r.farm_profile) {
+                          r.farm_profile = null
+                        } else {
+                          r.farm_profile = {
+                            ...DEFAULT_FARM_PROFILE,
+                            actions: [...DEFAULT_FARM_PROFILE.actions],
+                            refresh_keys: [...DEFAULT_FARM_PROFILE.refresh_keys],
+                          }
                         }
-                      }
-                    })
-                  }
-                >
-                  <Sparkles className={route.farm_profile ? 'size-3 text-amber-500' : 'size-3 text-muted-foreground'} />
-                  {route.farm_profile ? '刷闪开' : '转刷闪'}
-                </Button>
-              )}
-            </div>
+                      })
+                    }
+                  >
+                    <Sparkles className={route.farm_profile ? 'size-3 text-amber-500' : 'size-3 text-muted-foreground'} />
+                    {route.farm_profile ? '刷闪开' : '转刷闪'}
+                  </Button>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
+                  <Folder className="size-3" />
+                  <span>文件夹</span>
+                </span>
+                <Select
+                  aria-label="所属文件夹"
+                  className="h-7 min-w-0 flex-1 text-xs"
+                  value={(route.folder || '').trim() || '__default__'}
+                  onValueChange={val => draft.edit(r => { r.folder = val === '__default__' ? '' : val })}
+                  options={[
+                    { value: '__default__', label: '默认（未分组）' },
+                    ...folders.map(f => ({ value: f, label: f })),
+                  ]}
+                />
+                <Popover open={newFolderOpen} onOpenChange={setNewFolderOpen}>
+                  <PopoverTrigger asChild>
+                    <Button size="sm" variant="outline" className="h-7 shrink-0 px-2 text-[11px]" disabled={readonly}>
+                      + 新建
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="w-56 space-y-2 p-2.5">
+                    <div className="text-xs font-medium">新建文件夹并归入当前路线</div>
+                    <Input
+                      value={newFolderInput}
+                      onChange={e => setNewFolderInput(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' && newFolderInput.trim()) {
+                          const name = newFolderInput.trim()
+                          void folderManage.mutateAsync({ action: 'create', name }).then(() => {
+                            draft.edit(r => { r.folder = name })
+                            setNewFolderInput('')
+                            setNewFolderOpen(false)
+                          }).catch(err => {
+                            setMessageTone('error')
+                            setMessage(err instanceof Error ? err.message : '新建文件夹失败')
+                          })
+                        }
+                      }}
+                      maxLength={60}
+                      placeholder="输入文件夹名"
+                      className="h-7 text-xs"
+                    />
+                    <div className="flex justify-end gap-1">
+                      <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => setNewFolderOpen(false)}>取消</Button>
+                      <Button
+                        size="sm"
+                        className="h-6 px-2 text-[11px]"
+                        disabled={!newFolderInput.trim() || folderManage.isPending}
+                        onClick={() => {
+                          const name = newFolderInput.trim()
+                          if (!name) return
+                          void folderManage.mutateAsync({ action: 'create', name }).then(() => {
+                            draft.edit(r => { r.folder = name })
+                            setNewFolderInput('')
+                            setNewFolderOpen(false)
+                          }).catch(err => {
+                            setMessageTone('error')
+                            setMessage(err instanceof Error ? err.message : '新建文件夹失败')
+                          })
+                        }}
+                      >
+                        确定
+                      </Button>
+                    </div>
+                  </PopoverContent>
+                </Popover>
+              </div>
+            </>
           )}
         </div>
         <div className="flex shrink-0 items-center justify-between gap-1 border-y bg-muted/20 px-3 py-1">
