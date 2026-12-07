@@ -246,6 +246,7 @@ class DirectGaussNewtonLocalizer:
                     elapsed=time.perf_counter() - t0,
                 )
         sigma = max(0.5, (1.0 - max(0.0, score)) * 4.0) / max(self.corridor.scale, 1e-3)
+        self._fb_miss_streak = 0
         return Fix(
             position=(wx, wy),
             sigma=sigma,
@@ -352,9 +353,25 @@ class PhaseCorrelateLocalizer:
 
     def _fallback_sift_then_spectral(self, frame, roi, captured_at: float, t0: float,
                                      prior, search_radius, phase_reason: str) -> Fix:
-        # 二级兜底：SIFT（~20ms，抗大面积图标遮挡与较大位移）
-        fb_sift = self._sift.locate(frame, captured_at, prior=prior, search_radius=search_radius)
+        # 二级兜底：SIFT（~20ms，抗大面积图标遮挡、尺度变化与较大位移）
+        # 当第一层因 phase_out_of_radius 拒收时（常见于上升减速导致先验超前跑偏），自动扩大 SIFT 搜索半径，
+        # 连续 2 帧失锁则直接放开在当前航线走廊内全走廊重抓，靠 SIFT 几何内点门槛稳稳接回位置。
+        miss_streak = int(getattr(self, "_fb_miss_streak", 0))
+        out_of_rad = phase_reason.startswith("phase_out_of_radius")
+        if out_of_rad or miss_streak >= 1:
+            if miss_streak >= 1:
+                sift_prior, sift_radius = None, None
+            else:
+                sift_prior = prior
+                sift_radius = (max(float(search_radius) * 2.5, 280.0) if search_radius is not None else None)
+        else:
+            sift_prior, sift_radius = prior, search_radius
+
+        fb_sift = self._sift.locate(frame, captured_at, prior=sift_prior, search_radius=sift_radius)
+        if (fb_sift is None or not fb_sift.accepted) and sift_prior is not None and out_of_rad:
+            fb_sift = self._sift.locate(frame, captured_at, prior=None, search_radius=None)
         if fb_sift is not None and fb_sift.accepted and fb_sift.position is not None:
+            self._fb_miss_streak = 0
             return Fix(
                 position=fb_sift.position, sigma=fb_sift.sigma, captured_at=captured_at,
                 inliers=fb_sift.inliers, second=fb_sift.second, matches=fb_sift.matches,
@@ -376,6 +393,7 @@ class PhaseCorrelateLocalizer:
                     keypoints=fb_spec.keypoints, accepted=True, backend=self.backend,
                     reason="phase_f_spectral_fb", elapsed=time.perf_counter() - t0,
                 )
+        self._fb_miss_streak = int(getattr(self, "_fb_miss_streak", 0)) + 1
         return Fix(None, math.inf, captured_at, accepted=False, backend=self.backend,
                    reason=phase_reason, elapsed=time.perf_counter() - t0)
 

@@ -1242,6 +1242,26 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         if allow_reset_cancel and hasattr(self.flight, 'reset_cancel'):
             self.flight.reset_cancel()
         started = self.clock.perf_counter()
+        # 仅在已派发执行过平滑升降（held_seconds > 0）且当前仍在 CRUISE 世界画面时，非阻塞续接剩余秒数；
+        # 若为尚未派发（no_dispatch / held_seconds==0），不能盲目塞回队列导致下一拍立刻触发 navigation_interrupted 丢弃整段升降！
+        rem_smooth = max(0.0, abs(float(seconds)) - float(held_seconds or 0.0))
+        if (float(held_seconds or 0.0) > 0.05 and rem_smooth >= 0.25
+                and self.brain.phase == CRUISE and self._vertical_screen_guard()
+                and reason not in ('navigation_interrupted', 'flight_guard', 'no_dispatch')):
+            if hasattr(self.flight, 'reset_cancel'):
+                self.flight.reset_cancel()
+            self._vertical_queue.appendleft(dict(
+                cursor=index,
+                seconds=sign * rem_smooth,
+                record=record or dict(action_id=action_id),
+                is_terrain_boost=bool(is_terrain_boost),
+            ))
+            if hasattr(self.task, 'log_info'):
+                self.task.log_info(
+                    f"航点 {index} 平滑升降改回续接边飞边调 {sign * rem_smooth:+.2f}s（已平滑 {float(held_seconds or 0.0):.2f}s，原触发：{reason}），保持实时定位",
+                    notify=False,
+                )
+            return
         if getattr(self, 'pipeline', None) is not None:
             self._halt()
         else:
@@ -1298,8 +1318,7 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                 ))
             self.auto_report['stats']['actions'] += 1
         self._publish_deferred_passes(now)
-        if hasattr(self.est, 'hold_in_place'):
-            self.est.hold_in_place(started, now)
+        # 不再调用 hold_in_place 假装角色停在原地（游戏飞行中松 W 仍会滑行前飞，必须以真实小地图画面定位为准）
         if self.brain.phase in (CRUISE, 'pivot', 'stopping'):
             if hasattr(self.brain, '_begin_stop'):
                 self.brain._begin_stop(now, after=ALIGN, reason=f'vertical_fallback_{reason}')
@@ -1469,8 +1488,10 @@ class AAPatrolRunner(AutopilotPatrolRunner):
             barrier=lambda i: self.route[i].get('ground_arrival') or self.route[i].get('recording_gap_before'))
 
     def _vertical_source_deadline(self, st):
-        # 沿用巡航续持原先较短的源帧墙；处理耗时、同帧重判均不增加许可。
-        return min(self._control_frame_stamp + 1.25, st.last_fix_at + 8.)
+        # 边飞边调本身是简单动作，给足 6.0s 续期窗口，避免慢线程偶发抖动就把平滑升降强行打断降级
+        stamp = self._control_frame_stamp if self._control_frame_stamp is not None else self.clock.perf_counter()
+        last_fix = st.last_fix_at if st.last_fix_at is not None else stamp
+        return min(stamp + 6.0, last_fix + 12.0)
 
     def _can_start_vertical(self, now, st):
         brain, index = self.brain, self.brain.cursor
@@ -1770,15 +1791,30 @@ class AAPatrolRunner(AutopilotPatrolRunner):
             return Command()
         if receipt.safety_reason:
             watch_reason = self._vertical_watch_reason(action, receipt)
-            self.flight.release_all()
-            self._fallback_vertical_to_stationary(
-                index=action['cursor'], seconds=action['seconds'], reason=watch_reason,
-                held_seconds=float(receipt.held_seconds or 0.0),
-                action_id=action['record'].get('action_id'),
-                is_terrain_boost=bool(action.get('is_terrain_boost')),
-                record=action['record'], allow_reset_cancel=True,
-            )
-            return Command()
+            held_s = float(receipt.held_seconds or 0.0)
+            sign_s = 1.0 if float(action['seconds']) >= 0 else -1.0
+            rem_s = max(0.0, abs(float(action['seconds'])) - held_s)
+            if hasattr(self.flight, 'reset_cancel'):
+                self.flight.reset_cancel()
+            self._vertical = None
+            if rem_s >= 0.25 and self._vertical_screen_guard():
+                # 不降级原地补做（不掐定位、不假装原地静止），把剩余秒数直接继续边飞边调
+                self._vertical_queue.appendleft(dict(
+                    cursor=action['cursor'],
+                    seconds=sign_s * rem_s,
+                    record=action['record'],
+                    is_terrain_boost=bool(action.get('is_terrain_boost')),
+                ))
+                if hasattr(self.task, 'log_info'):
+                    self.task.log_info(
+                        f"航点 {action['cursor']} 平滑升降续接剩余 {sign_s * rem_s:+.2f}s（已平滑 {held_s:.2f}s，原触发：{watch_reason}），保持边飞边调与实时定位",
+                        notify=False,
+                    )
+                return self._straight_tick(now, st)
+            # 剩余极短（<0.25s）直接记完成，不额外停顿
+            if not action.get('is_terrain_boost'):
+                self.task._patrol_altitude_done.add(action['cursor'])
+            return self._straight_tick(now, st)
         if self.brain.phase != CRUISE:
             self.flight.release_all()
             self._fallback_vertical_to_stationary(
@@ -1808,19 +1844,11 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         if pause and self.clock.monotonic() >= pause[1]:
             self._vertical_failure('arrow_pause_deadline')
         if self.clock.perf_counter() >= action['evidence_until']:
-            self.flight.release_all()
-            latest = self.flight.vertical_hold_snapshot(action['token']) or receipt
-            if latest.release_confirmed and not getattr(self.flight, '_held_keys', None):
-                self._fallback_vertical_to_stationary(
-                    index=action['cursor'], seconds=action['seconds'], reason='evidence_deadline',
-                    held_seconds=float(latest.held_seconds or 0.0),
-                    action_id=action['record'].get('action_id'),
-                    is_terrain_boost=bool(action.get('is_terrain_boost')),
-                    record=action['record'],
-                    allow_reset_cancel=True,
-                )
-                return Command()
-            self._vertical_failure('evidence_deadline')
+            if self._vertical_screen_guard():
+                # 只要仍在游戏世界画面且未进菜单/加载，自动续期继续边飞边调，绝不降级成原地补做
+                action['evidence_until'] = self.clock.perf_counter() + 4.0
+            else:
+                self._vertical_failure('evidence_deadline')
         active = receipt.status == 'active' and receipt.down_confirmed and receipt.vertical_owned
         reason = self._live_vertical_evidence(now, st, age=4.)
         if reason == 'frame_stale' and self._control_frame_stamp is None:
@@ -2625,6 +2653,30 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         queue = getattr(self, '_vertical_queue', None)
         if action or queue:
             if reason in ('frame_miss', 'guard_stale', 'aa_renewal_stale'):
+                if action and self._vertical_screen_guard():
+                    latest = self.flight.vertical_hold_snapshot(action['token'])
+                    held_s = float(latest.held_seconds or 0.0) if latest is not None else 0.0
+                    sign_s = 1.0 if float(action['seconds']) >= 0 else -1.0
+                    rem_s = max(0.0, abs(float(action['seconds'])) - held_s)
+                    self.flight.release_all()
+                    if hasattr(self.flight, 'reset_cancel'):
+                        self.flight.reset_cancel()
+                    self._vertical = None
+                    if rem_s >= 0.25:
+                        self._vertical_queue.appendleft(dict(
+                            cursor=action['cursor'],
+                            seconds=sign_s * rem_s,
+                            record=action['record'],
+                            is_terrain_boost=bool(action.get('is_terrain_boost')),
+                        ))
+                        if hasattr(self.task, 'log_info'):
+                            self.task.log_info(
+                                f"航点 {action['cursor']} 平滑升降续接剩余 {sign_s * rem_s:+.2f}s（已平滑 {held_s:.2f}s，原触发：{reason}），不降级原地补做",
+                                notify=False,
+                            )
+                    elif not action.get('is_terrain_boost'):
+                        self.task._patrol_altitude_done.add(action['cursor'])
+                    return
                 self.flight.release_all()
                 if action:
                     latest = self.flight.vertical_hold_snapshot(action['token'])

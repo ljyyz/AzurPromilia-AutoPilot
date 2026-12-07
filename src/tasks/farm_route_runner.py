@@ -337,14 +337,16 @@ def _detect_combat_target(frame, *, target_name: str = "", ocr=None) -> dict[str
     except Exception:
         pass
     hp_w = int(hp_bars[0].total_width) if hp_bars else 0
+    # 游戏中同时只能锁定一个目标：若检测到 >=2 个“锁定米字星”，其中必有残血红点/战斗受击光斑，直接判为已进战开打（不再切人引怪）
+    two_stars_combat = len(lock_stars) >= 2
     if lock_stars:
         star = lock_stars[0]
         return {
             "found": True,
             "locked": True,
-            "in_combat": bool(hp_bars),
-            "hp_total_width": hp_w,
-            "source": "lockon",
+            "in_combat": bool(hp_bars) or two_stars_combat,
+            "hp_total_width": hp_w if hp_bars else (100 if two_stars_combat else 0),
+            "source": "lockon_multi" if (two_stars_combat and not hp_bars) else "lockon",
             "bbox": star.bbox,
             "offset_x_px": float(star.cx) - fw * 0.5,
             "ring_diameter_px": 48.0,
@@ -457,7 +459,9 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
     from src.image.arrow_heading import heading_from_arrow_sprite
     from src.perception.combat_target import ComboHitTracker
     from src.tasks.combat_farm import _dispatch_lmb
+    from src.perception.combat_target import RedRingDodgeTracker
     combo_tracker = ComboHitTracker(hold_seconds=1.8)
+    red_dodge_tracker = RedRingDodgeTracker()
 
     fp = dict(getattr(planned, "farm_profile", None) or {})
     purpose = str(fp.get("purpose", "shiny")).lower()
@@ -873,60 +877,45 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             pass
 
     def _handle_shiny_hit(level: str, detail: str) -> str | None:
+        # 严格要求达到「已确认（confirmed）」级别才停手解锁、起飞并停止任务；疑似级别不打断战斗与巡逻
+        if level != "confirmed":
+            return None
         _safe_disengage_for_shiny()
-        if level == "confirmed":
-            _set_farm_state("遇闪命中 · 已保护停机")
-            task.log_info(f"【刷闪命中】{detail}！已停手解锁并起飞保护视角，停止任务", notify=True)
-            _play_shiny_chime(task)
-            _takeoff_and_ascend(1.8)
-            report["shiny_hit"] = {"level": "confirmed", "detail": detail, "position": list(cur_pos)}
-            return "stop"
-        _set_farm_state("疑似遇闪 · 升空复核中")
-        task.log_info(f"【疑似刷闪】{detail}，已停手解锁并升空 1.5s 复核…", notify=True)
+        _set_farm_state("遇闪命中 · 已保护停机")
+        task.log_info(f"【刷闪命中】{detail}！已停手解锁并起飞保护视角，停止任务", notify=True)
         _play_shiny_chime(task)
-        _takeoff_and_ascend(1.5)
-        f_re = _grab_world()
-        lvl2, det2 = _probe_shiny(f_re, cnn_det, close_buoy_enabled=True)
-        if lvl2 == "confirmed":
-            _set_farm_state("遇闪复核确认 · 已保护停机")
-            task.log_info(f"【刷闪复核确认】{det2}！保持悬停并停止任务", notify=True)
-            _play_shiny_chime(task)
-            report["shiny_hit"] = {"level": "confirmed", "detail": det2, "position": list(cur_pos)}
-            return "stop"
-        task.log_info(f"此处疑似发现特殊奇波（{detail}）", notify=True)
-        if suspected_action == "pause":
-            report["shiny_hit"] = {"level": "suspected", "detail": detail, "position": list(cur_pos)}
-            return "stop"
-        try:
-            flight.hold(str(getattr(flight, "dismount_key", "") or "t"), 0.06)
-            time.sleep(0.4)
-        except Exception:
-            pass
-        return None
+        _takeoff_and_ascend(1.8)
+        report["shiny_hit"] = {"level": "confirmed", "detail": detail, "position": list(cur_pos)}
+        return "stop"
 
-    shiny_streak: dict[str, Any] = {"level": None, "count": 0, "first_t": 0.0, "last_t": 0.0}
+    shiny_streak: dict[str, Any] = {"count": 0, "first_t": 0.0, "last_t": 0.0, "last_sus_log_t": 0.0}
 
     def _check_shiny_stop(frame) -> bool:
         if purpose != "shiny":
             return False
         now_s = time.perf_counter()
         if now_s - shiny_streak["last_t"] > 2.5:
-            shiny_streak.update(level=None, count=0, first_t=0.0, last_t=0.0)
+            shiny_streak.update(count=0, first_t=0.0, last_t=0.0)
         lvl, detail = _probe_shiny(frame, cnn_det, close_buoy_enabled=True)
-        if lvl is None:
+        if lvl != "confirmed":
+            if lvl == "suspected" and (now_s - shiny_streak["last_sus_log_t"]) >= 12.0:
+                shiny_streak["last_sus_log_t"] = now_s
+                task.log_info(f"[刷闪忽略疑似] 检测到未达确认级别的疑似信号（{detail}），继续正常战斗与巡逻")
+            # 连续 2 帧未确认即清零累计，防止零星偶发误报拼凑凑数
+            shiny_streak["miss"] = int(shiny_streak.get("miss", 0)) + 1
+            if shiny_streak["miss"] >= 2:
+                shiny_streak.update(count=0, first_t=0.0, last_t=0.0, miss=0)
             return False
-        # 多帧确认护栏：至少连续 2 帧（间隔 >= 0.35s）命中才触发升空停机，避免单帧误触直接上坐骑结束任务
+        shiny_streak["miss"] = 0
+        # 严格多帧确认护栏：必须达到「confirmed」级别且在 2.5s 内累计 >= 3 帧、时间跨度 >= 0.80s 才触发停机起飞
         if shiny_streak["count"] == 0:
-            shiny_streak.update(level=lvl, count=1, first_t=now_s, last_t=now_s)
+            shiny_streak.update(count=1, first_t=now_s, last_t=now_s)
             return False
         shiny_streak["count"] += 1
         shiny_streak["last_t"] = now_s
-        if lvl == "confirmed":
-            shiny_streak["level"] = "confirmed"
-        if shiny_streak["count"] >= 2 and (now_s - shiny_streak["first_t"]) >= 0.35:
-            final_lvl = shiny_streak["level"] or lvl
-            shiny_streak.update(level=None, count=0, first_t=0.0, last_t=0.0)
-            return _handle_shiny_hit(final_lvl, detail) == "stop"
+        if shiny_streak["count"] >= 3 and (now_s - shiny_streak["first_t"]) >= 0.80:
+            shiny_streak.update(count=0, first_t=0.0, last_t=0.0, miss=0)
+            return _handle_shiny_hit("confirmed", detail) == "stop"
         return False
 
     def _is_target_still_alive_fast(frame) -> bool:
@@ -951,6 +940,18 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             read_party_status,
             read_skill_readiness,
         )
+        def _maybe_red_ring_dodge(f_chk, now_chk: float, stars_chk) -> bool:
+            center_xy = (float(stars_chk[0].cx), float(stars_chk[0].cy)) if stars_chk else None
+            if not red_dodge_tracker.update(now_chk, f_chk, center_xy=center_xy):
+                return False
+            from src.interaction.key_config import resolve_game_key
+            dodge_key = resolve_game_key(task, "按键_冲刺", "shift")
+            _stop_walking()
+            _tap_key(dodge_key, 0.08)
+            task.log_info(f"【红圈预警闪避】检测到奇波红圈收缩，已按「{dodge_key}」闪避")
+            time.sleep(0.14)
+            return True
+
         def _try_trigger_f_break(f_init) -> bool:
             """最高优先级执行「[F] 失衡击破」：暂停当前打轴，连点并确认提示消失，留足演出衔接时间避免被技能前摇吞键。"""
             nonlocal last_f_break_at, actions_executed
@@ -1055,6 +1056,7 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     elif (not in_switch_grace) and (now_sm - last_hp_seen_at) >= COMBAT_HP_GRACE_S:
                         return False
                     if not in_switch_grace:
+                        _maybe_red_ring_dodge(f_sm, now_sm, stars_sm)
                         last_combat_strafe_t = _combat_strafe_reface(f_sm, stars_sm, hps_sm, now_s=now_sm, last_strafe_t=last_combat_strafe_t)
                     # 1) 按主C / 副角色站场时长自动轮切
                     if len(smart_mash_chars) > 1:
@@ -1243,6 +1245,7 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     elif (not in_switch_grace) and (now_t - last_hp_seen_at) >= COMBAT_HP_GRACE_S:
                         return False
                     if not in_switch_grace:
+                        _maybe_red_ring_dodge(f_mid, now_t, stars_m)
                         last_combat_strafe_t = _combat_strafe_reface(f_mid, stars_m, hps_m, now_s=now_t, last_strafe_t=last_combat_strafe_t)
                         # 1) 低血量自动切人保命（勾选生效）
                         if low_hp_switch and party_m:
@@ -1434,14 +1437,14 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     walk_spin_t = now_wchk
                 elif (now_wchk - walk_spin_t) >= 0.70:
                     walk_cum_spin = 0.0
-                orbit_spin = (walk_cum_spin >= 95.0 and math.hypot(cur_pos[0] - prog_pos[0], cur_pos[1] - prog_pos[1]) / units < 2.2)
-                if (walk_lock_streak >= 2 or orbit_spin) and (now_wchk - last_walk_unlock_t) >= 0.90:
+                # 仅在视觉连续 2 帧确认存在锁定星标时才按中键解锁；严禁仅凭朝向变化盲按中键（未锁定时按中键反而会误锁附近怪）
+                if walk_lock_streak >= 2 and (now_wchk - last_walk_unlock_t) >= 0.90:
                     last_walk_unlock_t = now_wchk
                     walk_lock_streak = 0
                     walk_cum_spin = 0.0
                     _stop_walking()
                     _dispatch_mmb(task, screen_guard=world_guard)
-                    task.log_info("[赶路脱锁] 检测到移动期间残留锁定/绕怪转圈，已按中键解锁")
+                    task.log_info("[赶路脱锁] 检测到移动期间残留锁定星标，已按中键解锁")
                     time.sleep(0.18)
                     continue
                 dist_m = math.hypot(tx - cur_pos[0], ty - cur_pos[1]) / units
@@ -1498,7 +1501,7 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
         cx, cy = st["x"], st["y"]
         r_m = float(st["radius_m"])
         # 环线半径取围栏半径的 60%（留足 40% 安全缓冲），按顺时针顺序排布 6 个环点（数学角 0°=东, 90°=北，顺时针递减）
-        ring_r_m = max(4.5, r_m * 0.60)
+        ring_r_m = max(4.5, r_m * 0.50)
         r_u = ring_r_m * units
         ring_angles_cw = (0.0, 300.0, 240.0, 180.0, 120.0, 60.0)
         ring_pts = [
@@ -1575,177 +1578,503 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                             return d_l
             return None
 
-        def _pull_strafe_center(frame_p, det_p: dict[str, Any] | None) -> None:
-            """???????????? > 15%???????? A/D ????? W ?????"""
-            if frame_p is None or det_p is None or "bbox" not in det_p:
-                return
-            fw_p = float(frame_p.shape[1])
-            bx, _, bw, _ = det_p["bbox"]
-            ox_p = (float(bx) + float(bw) * 0.5) - fw_p * 0.5
-            if abs(ox_p) <= fw_p * 0.15:
-                return
-            _stop_walking()
-            ratio = abs(ox_p) / max(1.0, fw_p * 0.5)
-            strafe_s = max(0.14, min(0.45, 0.10 + 0.52 * ratio))
-            _tap_key("a" if ox_p < 0 else "d", strafe_s)
-            _tap_key(fwd_key, 0.10)
+        def _star_ellipse_norm(frame_s, det_s: dict[str, Any] | None) -> tuple[float, float, float]:
+            """返回目标在 3D 浮标同款中心椭圆坐标系中的归一化半径 r_norm 及 (cx_p, cy_p)：
+            r_norm <= 0.70 为 70% 宽松舒适区；<= 1.00 为有效椭圆内；> 1.00 为极端偏移（飞高/贴边）。
+            """
+            if frame_s is None or det_s is None or "bbox" not in det_s:
+                return 0.0, 960.0, 540.0
+            fh_s, fw_s = frame_s.shape[:2]
+            bx, by, bw, bh = det_s["bbox"]
+            scx, scy = float(bx) + float(bw) * 0.5, float(by) + float(bh) * 0.5
+            ea = max(1.0, 650.0 * (fw_s / 1920.0))
+            eb = max(1.0, 380.0 * (fh_s / 1080.0))
+            rn = math.hypot((scx - fw_s * 0.5) / ea, (scy - fh_s * 0.5) / eb)
+            return rn, scx, scy
 
-        def _combat_step_closer(_locked: bool) -> bool:
-            """???????????????????????????????"""
-            if not _alive() or _outside_fence(extra_m=3.5):
-                return False
-            _walk_forward(0.65)
-            return True
+        def _relock_sector_180(*, force_unlock_first: bool = False) -> dict[str, Any] | None:
+            """意外脱锁/星甩出画面补救：先按需补按一次中键解除可能残留的远距/屏外锁死视角，再纯按鼠标相对位移在 180° 扇形内做 3×60° 扫查 + 轻按 W + 中键重锁。"""
+            if _outside_fence():
+                return None
+            # 1) 先原地低频补 2 下平 A：若其实还锁着只是星被特效/UI 挡住，平 A 会立刻打出血条拉正视角
+            for _ in range(2):
+                if not _alive() or _outside_fence():
+                    return None
+                _dispatch_lmb(task, screen_guard=world_guard)
+                time.sleep(0.22)
+                f_chk_a = _grab_world()
+                if f_chk_a is not None:
+                    _update_pose(f_chk_a)
+                    d_chk_a = _detect_combat_target(f_chk_a, target_name="", ocr=None)
+                    if d_chk_a is not None and (d_chk_a.get("locked") or d_chk_a.get("in_combat")):
+                        return d_chk_a
+            # 2) 仅在连续确认当前画面确实看不到八角星且无血条时，才按一次中键解除可能残留的屏外锁定，绝不误解当前可见目标！
+            if force_unlock_first:
+                f_u1 = _grab_world()
+                d_u1 = _detect_combat_target(f_u1, target_name="", ocr=None) if f_u1 is not None else None
+                if d_u1 is not None and (d_u1.get("locked") or d_u1.get("in_combat")):
+                    return d_u1
+                _dispatch_mmb(task, screen_guard=world_guard)
+                time.sleep(0.16)
+            # 3) 3 次 60° 扇形扫查（最大覆盖 180°，不依赖原地不动的小地图箭头）
+            step_degs = (60.0, -120.0, 180.0)
+            for idx_s, deg in enumerate(step_degs):
+                if not _alive() or _outside_fence():
+                    return None
+                if hasattr(task, "active_and_send_mouse_delta"):
+                    dx_s = int(round(deg * max(5.0, px_per_deg)))
+                    for _ in range(3):
+                        task.active_and_send_mouse_delta(int(round(dx_s / 3.0)), 0, activate=False, steps=1, delay=0.015)
+                        time.sleep(0.02)
+                _tap_key(fwd_key, 0.08)
+                time.sleep(0.06)
+                _dispatch_mmb(task, screen_guard=world_guard)
+                for wait_s in (0.14, 0.18):
+                    time.sleep(wait_s)
+                    f_rs = _grab_world()
+                    if f_rs is not None:
+                        _update_pose(f_rs)
+                        d_rs = _detect_combat_target(f_rs, target_name="", ocr=None)
+                        if d_rs is not None and (d_rs.get("locked") or d_rs.get("in_combat")):
+                            task.log_info(f"【意外脱锁重锁】第 {idx_s + 1}/3 次 60° 扇形扫查重新锁定成功")
+                            return d_rs
+            return None
+
+        def _center_lockon_strafe(det_hint: dict[str, Any] | None = None, *, max_steps: int = 2, flow_forward: bool = True) -> dict[str, Any] | None:
+            """锁定后一步到位大幅 A/D 侧移居中，去掉多次顿挫，侧移完立刻流畅接 W 往前修正。"""
+            d_cur = det_hint
+            steps_cap = min(max(1, max_steps), 2)
+            moved_any = False
+            for step_c in range(steps_cap):
+                if not _alive() or _outside_fence():
+                    break
+                f_c = _grab_world()
+                if f_c is None:
+                    break
+                _update_pose(f_c)
+                if step_c > 0 or d_cur is None or "bbox" not in d_cur:
+                    d_new = _detect_combat_target(f_c, target_name="", ocr=None)
+                    if d_new is not None and (d_new.get("locked") or d_new.get("in_combat")):
+                        d_cur = d_new
+                    elif step_c > 0:
+                        break
+                if d_cur is None or "bbox" not in d_cur:
+                    break
+                rn_c, scx_c, _ = _star_ellipse_norm(f_c, d_cur)
+                fw_c = float(f_c.shape[1])
+                ox_c = scx_c - fw_c * 0.5
+                tol_px = fw_c * (0.085 if step_c == 0 else 0.07)
+                if abs(ox_c) <= tol_px and rn_c <= 0.45:
+                    break
+                _stop_walking()
+                off_ratio = abs(ox_c) / max(1.0, fw_c * 0.5)
+                strafe_s = max(0.26, min(0.44, 0.22 + 0.48 * off_ratio))
+                _tap_key("a" if ox_c < 0 else "d", strafe_s)
+                moved_any = True
+                time.sleep(0.02)
+                if off_ratio <= 0.32:
+                    break
+            if moved_any and flow_forward and _alive() and not _outside_fence():
+                _walk_forward(0.14)
+            return d_cur
+
+        def _approach_target(max_s: float = 4.2, *, locked: bool = True, allow_jump: bool = True) -> tuple[bool, bool, bool, bool]:
+            """锁定后贴近：
+            - 先用 A/D 横向走动让锁定点居中，再持续按 W 靠近；
+            - 途中锁定点偏离中心 >7.5% 时立刻停 W 用 A/D 横向走动拉回居中；
+            - 实时累计小地图箭头旋转角：单帧 >=26° 或连续累计旋转 >=55° 即判定已绕怪近身，立刻停 W 开打；
+            - 血条总宽 >= CLOSE_HP_WIDTH_PX 也立刻停步；
+            返回 (still_locked_or_combat, seen_hp, last_in_ellipse, close_by_spin)。
+            """
+            nonlocal cur_heading
+            t_lim = time.perf_counter() + max_s
+            prev_h = cur_heading
+            cum_spin = 0.0
+            last_spin_t = time.perf_counter()
+            close_by_spin = False
+            app_prog_pos = (cur_pos[0], cur_pos[1])
+            app_prog_t = time.perf_counter()
+            last_nudge_lmb_t = time.perf_counter()
+            app_stalls = 0
+            app_miss_streak = 0
+            seen_hp_local = False
+            last_in_ellipse_local = True
+            still_locked_local = locked
+            # 起步前先用 A/D 把锁定点横向居中，避免一按 W 就斜着绕圈
+            _center_lockon_strafe(max_steps=2)
+            _keep_walking(max_s + 0.3)
+            while _alive() and time.perf_counter() < t_lim:
+                time.sleep(0.14)
+                f_chk = _grab_world()
+                if f_chk is None:
+                    break
+                _update_pose(f_chk)
+                if _outside_fence():
+                    _stop_walking()
+                    return False, seen_hp_local, last_in_ellipse_local, False
+                now_a = time.perf_counter()
+                # 累计小地图箭头旋转判定：只要箭头在持续旋转（累计 >=55° 或单步 >=26°），说明已贴近奇波开始绕圈，立刻停 W 开打！
+                spin = abs(((cur_heading - prev_h + 180.0) % 360.0) - 180.0)
+                prev_h = cur_heading
+                if spin >= 5.0:
+                    cum_spin += spin
+                    last_spin_t = now_a
+                elif (now_a - last_spin_t) >= 0.65:
+                    cum_spin = 0.0
+                if spin >= 26.0 or cum_spin >= 55.0:
+                    close_by_spin = True
+                    _stop_walking()
+                    task.log_info(f"【贴近判定】小地图箭头持续旋转（单步 {spin:.0f}° / 累计 {cum_spin:.0f}°），判定已近身，停步平A开打")
+                    break
+                if math.hypot(cur_pos[0] - app_prog_pos[0], cur_pos[1] - app_prog_pos[1]) / units >= 0.8:
+                    app_prog_pos = (cur_pos[0], cur_pos[1])
+                    app_prog_t = now_a
+                elif now_a - app_prog_t >= 0.90:
+                    app_stalls += 1
+                    app_prog_t = now_a
+                    app_prog_pos = (cur_pos[0], cur_pos[1])
+                    if app_stalls >= 3:
+                        _stop_walking()
+                        _ensure_unlocked()
+                        task.log_info(f"[贴近绕障] 据点「{st['name']}」目标被地形阻挡不可达，解锁放弃")
+                        return False, seen_hp_local, last_in_ellipse_local, False
+                    skey_a = "a" if (app_stalls % 2 == 1) else "d"
+                    _stop_walking()
+                    if allow_jump:
+                        _tap_key("space", 0.08)
+                        time.sleep(0.06)
+                    _tap_key(skey_a, 0.36)
+                    _keep_walking(1.2)
+                    continue
+                d_chk = _detect_combat_target(f_chk, target_name="", ocr=None)
+                if d_chk is None or not (d_chk.get("locked") or d_chk.get("in_combat")):
+                    # 未检测到目标时立刻停步，绝不按着 W 盲冲往围栏边缘跑；连续 3 帧看不到再判脱锁退出
+                    _stop_walking()
+                    app_miss_streak += 1
+                    if app_miss_streak >= 3:
+                        return False, seen_hp_local, last_in_ellipse_local, False
+                    continue
+                app_miss_streak = 0
+                still_locked_local = bool(d_chk.get("locked") or d_chk.get("in_combat"))
+                if d_chk.get("in_combat"):
+                    seen_hp_local = True
+                if int(d_chk.get("hp_total_width", 0) or 0) >= CLOSE_HP_WIDTH_PX:
+                    _stop_walking()
+                    return True, seen_hp_local, last_in_ellipse_local, True
+                rn, scx, scy = _star_ellipse_norm(f_chk, d_chk)
+                last_in_ellipse_local = (rn <= 1.0)
+                fh_c, fw_c = f_chk.shape[:2]
+                ox_c = scx - fw_c * 0.5
+                if rn > 1.0:
+                    # 极端偏移（飞高奇波或甩到屏幕边缘）：停 W 防继续绕圈，闭环 A/D 横向拉回居中 + 偏上方补跳 + 平 A
+                    _stop_walking()
+                    _center_lockon_strafe(d_chk, max_steps=3)
+                    if allow_jump and scy < fh_c * 0.38:
+                        _tap_key("space", 0.07)
+                        time.sleep(0.05)
+                    _dispatch_lmb(task, screen_guard=world_guard)
+                    time.sleep(0.16)
+                    _dispatch_lmb(task, screen_guard=world_guard)
+                    last_nudge_lmb_t = now_a
+                    continue
+                if rn > 0.38 or abs(ox_c) > fw_c * 0.075:
+                    # 锁定点偏离中心 >7.5% 时停 W，用 A/D 横向走动拉回居中后再续按 W（不再刚横移完就盲冲把偏移抵消）
+                    _stop_walking()
+                    _center_lockon_strafe(d_chk, max_steps=2)
+                    _keep_walking(1.2)
+                else:
+                    _keep_walking(1.2)
+                # W 多 A 少：持续奔跑每满 1.15s 才极短点 1 下平 A 尝试开怪，几乎不打断奔跑节奏
+                if (not seen_hp_local) and (now_a - last_nudge_lmb_t) >= 1.15:
+                    _stop_walking()
+                    _dispatch_lmb(task, screen_guard=world_guard)
+                    last_nudge_lmb_t = now_a
+                    time.sleep(0.08)
+                    _keep_walking(1.2)
+            _stop_walking()
+            # 跑到近身后，若仍未出红血条但保持锁定，先居中再平 A 1 下确认开怪（不再连点 3 下）
+            if still_locked_local and not seen_hp_local and _alive() and not _outside_fence():
+                _center_lockon_strafe(max_steps=2)
+                _dispatch_lmb(task, screen_guard=world_guard)
+                time.sleep(0.20)
+                f_ag = _grab_world()
+                if f_ag is not None:
+                    _update_pose(f_ag)
+                    d_ag = _detect_combat_target(f_ag, target_name="", ocr=None)
+                    if d_ag is not None and d_ag.get("in_combat"):
+                        seen_hp_local = True
+            return still_locked_local, seen_hp_local, last_in_ellipse_local, close_by_spin
 
         def _engage_locked_loop(init_det: dict[str, Any]) -> str:
-            """?? 2 ??????????????????????????
-            - ?? A??????????? = ???????????A 1? -> ???? 0.95s??? 3 ??5.5s ????
-              ????????? B??????????????????
-            - ?? B????????? C ????????F?? > ?? > ?A????????? 2.5s?
-              ?????? 10 ?? CD + ???? + ? 1 ???????????????
-            """
+            """锁定后一条龙（纯红血条作为进入战斗的唯一依据 + 远程拉怪角色 + 电子围栏越界硬拦截 + 首杀 10 分钟 CD）。"""
             nonlocal fights, zone_end, active_char, smart_char_entered_at, smart_mash_combo_idx, smart_mash_combo_unlock_at
             fight_t0 = time.perf_counter()
             det_cur: dict[str, Any] | None = init_det
+            melee_ok = False
+            seen_hp_bar = bool(init_det.get("in_combat", False))
+            last_star_in_ellipse = True
+            was_locked_any = bool(init_det.get("locked", False))
+            no_hp_approach_tries = 0
+            tried_ranged_pull = False
+            switched_to_pull_next = False
+            combo_tracker.reset()
             combat_ax, combat_ay = cur_pos[0], cur_pos[1]
             _set_combat_anchor(combat_ax, combat_ay, 20.0)
             try:
                 while _alive() and time.perf_counter() < deadline and det_cur is not None:
-                    in_combat = bool(det_cur.get("in_combat", False))
-                    if _outside_fence(extra_m=3.5 if in_combat else 1.5):
-                        _ensure_unlocked()
-                        task.log_info(f"[????] ?????????R={r_m:.0f}m???????")
+                    if _outside_fence(extra_m=3.5 if seen_hp_bar else 1.5):
+                        if was_locked_any:
+                            _dispatch_mmb(task, screen_guard=world_guard)
+                            time.sleep(0.14)
+                        task.log_info(f"[围栏保护] 追怪超出电子围栏（R={r_m:.0f}m），中止索敌并解锁回中心")
                         return "out_of_fence"
                     fights += 1
-
-                    # ?? ?? A?????????????????????
-                    if not in_combat:
+                    is_locked = bool(det_cur.get("locked", False))
+                    in_combat = bool(det_cur.get("in_combat", False))
+                    if is_locked:
+                        was_locked_any = True
+                    if in_combat:
+                        seen_hp_bar = True
+                    hp_w_pre = int(det_cur.get("hp_total_width", 0) or 0)
+                    # 远程拉怪角色：只要配置了远程拉怪角色且目标尚未近身（未出红血条，或血条仍较远），强制切到远程位先用 A/D 居中再平 A 拉怪
+                    if ranged_pull_char and (not tried_ranged_pull) and ((not in_combat) or (0 < hp_w_pre < CLOSE_HP_WIDTH_PX)):
+                        tried_ranged_pull = True
                         _stop_walking()
-                        if ranged_pull_char and active_char != ranged_pull_char:
-                            _tap_key(ranged_pull_char, 0.08)
-                            active_char = ranged_pull_char
-                            smart_char_entered_at = time.perf_counter()
-                            time.sleep(0.24)
-                        _set_farm_state(f"{st['name']} ? ????")
-                        pull_t0 = time.perf_counter()
-                        miss_lock = 0
-                        for beat in range(3):
-                            if not _alive() or (time.perf_counter() - pull_t0) >= 5.5:
+                        # 不信任可能漂移的 active_char 缓存，始终显式按一次远程拉怪位确保切到 2 号位
+                        _tap_key(ranged_pull_char, 0.08)
+                        active_char = ranged_pull_char
+                        smart_char_entered_at = time.perf_counter()
+                        time.sleep(0.28)
+                        _set_farm_state(f"{st['name']} · {ranged_pull_char}号位远程拉怪")
+                        dist_edge_m = math.hypot(cur_pos[0] - cx, cur_pos[1] - cy) / units
+                        near_fence_edge = dist_edge_m >= (r_m * 0.78)
+                        EDGE_FACE_HP_PX = 82
+                        if near_fence_edge:
+                            task.log_info(f"【边缘试探拉怪】当前距中心 {dist_edge_m:.1f}m（≥78% 围栏半径），仅做 1 次试探拉怪防追圈外怪")
+                        else:
+                            task.log_info(f"【梯度远程拉怪】已切至 {ranged_pull_char}号位（A1标准步 → A2加长步 → A3标准步）")
+                        det_cur = _center_lockon_strafe(det_cur, max_steps=1, flow_forward=True) or det_cur
+                        rp_miss = 0
+                        max_beats = 2 if near_fence_edge else 4
+                        edge_tiny_hp = False
+                        for rp_beat in range(max_beats):
+                            if not _alive():
                                 break
+                            _dispatch_lmb(task, screen_guard=world_guard)
+                            time.sleep(0.24)
+                            f_rp = _grab_world()
+                            if f_rp is None:
+                                break
+                            _update_pose(f_rp)
                             if _outside_fence():
                                 _ensure_unlocked()
-                                task.log_info(f"[????] ?????????R={r_m:.0f}m???????")
+                                task.log_info(f"[围栏保护] 远程拉怪时超出电子围栏（R={r_m:.0f}m），解锁回中心")
                                 return "out_of_fence"
-                            f_p0 = _grab_world()
-                            if f_p0 is not None:
-                                _update_pose(f_p0)
-                                d_p0 = _detect_combat_target(f_p0, target_name="", ocr=None)
-                                if d_p0 is not None and d_p0.get("in_combat"):
-                                    in_combat = True
-                                    det_cur = d_p0
+                            d_rp = _detect_combat_target(f_rp, target_name="", ocr=None)
+                            if d_rp is not None and d_rp.get("in_combat"):
+                                rp_hp_w = int(d_rp.get("hp_total_width", 0) or 0)
+                                if near_fence_edge and 0 < rp_hp_w < EDGE_FACE_HP_PX:
+                                    edge_tiny_hp = True
+                                    task.log_info(f"【边缘防追圈外】血条过小（{rp_hp_w}px < {EDGE_FACE_HP_PX}px），判定目标在圈外，取消锁定退回环线")
                                     break
-                                if d_p0 is not None and d_p0.get("locked"):
-                                    miss_lock = 0
-                                    det_cur = d_p0
-                                    _pull_strafe_center(f_p0, d_p0)
+                                det_cur = d_rp
+                                in_combat = True
+                                seen_hp_bar = True
+                                melee_ok = True
+                                no_hp_approach_tries = 0
+                                if ranged_pull_next_char:
+                                    _tap_key(ranged_pull_next_char, 0.08)
+                                    active_char = ranged_pull_next_char
+                                    switched_to_pull_next = True
+                                    smart_char_entered_at = time.perf_counter()
+                                    smart_mash_combo_idx = 0
+                                    time.sleep(0.20)
+                                    task.log_info(f"【远程拉怪】{ranged_pull_char}号位命中并出现红血条（{rp_hp_w}px），切换至 {ranged_pull_next_char}号位开打")
                                 else:
-                                    miss_lock += 1
-                                    if miss_lock >= 2:
-                                        break
-                            # ? A 1 ?????
-                            _dispatch_lmb(task, screen_guard=world_guard)
-                            time.sleep(0.22)
-                            f_p1 = _grab_world()
-                            if f_p1 is not None:
-                                _update_pose(f_p1)
-                                d_p1 = _detect_combat_target(f_p1, target_name="", ocr=None)
-                                if d_p1 is not None and d_p1.get("in_combat"):
-                                    in_combat = True
-                                    det_cur = d_p1
+                                    task.log_info(f"【远程拉怪】{ranged_pull_char}号位命中并出现红血条，直接进入正常输出")
+                                break
+                            if d_rp is None or not d_rp.get("locked"):
+                                rp_miss += 1
+                                if rp_miss >= 2:
                                     break
-                                if d_p1 is None or not d_p1.get("locked"):
-                                    miss_lock += 1
-                                    if miss_lock >= 2:
+                            else:
+                                rp_miss = 0
+                                det_cur = d_rp
+                            if rp_beat < (max_beats - 1) and _alive() and not _outside_fence():
+                                step_segs = (0.48, 0.48, 0.48) if ((not near_fence_edge) and rp_beat == 1) else (0.44, 0.42)
+                                hit_during_step = False
+                                for seg_i, seg_s in enumerate(step_segs):
+                                    if not _alive() or _outside_fence():
                                         break
-                                else:
-                                    miss_lock = 0
-                                    det_cur = d_p1
-                            # ???? 0.95s?????????????????????????
-                            if beat < 2 and _alive() and not _outside_fence():
-                                _walk_forward(0.48)
-                                f_pm = _grab_world()
-                                if f_pm is not None:
-                                    _update_pose(f_pm)
-                                    d_pm = _detect_combat_target(f_pm, target_name="", ocr=None)
-                                    if d_pm is not None and d_pm.get("in_combat"):
-                                        in_combat = True
-                                        det_cur = d_pm
-                                        break
-                                if _alive() and not _outside_fence():
-                                    _walk_forward(0.47)
-                        if not in_combat:
+                                    _walk_forward(seg_s)
+                                    if seg_i < len(step_segs) - 1:
+                                        f_rpm = _grab_world()
+                                        if f_rpm is not None:
+                                            _update_pose(f_rpm)
+                                            if _outside_fence():
+                                                _ensure_unlocked()
+                                                task.log_info(f"[围栏保护] 远程拉怪迈步超出电子围栏（R={r_m:.0f}m），解锁回中心")
+                                                return "out_of_fence"
+                                            d_rpm = _detect_combat_target(f_rpm, target_name="", ocr=None)
+                                            if d_rpm is not None and d_rpm.get("in_combat"):
+                                                rpm_hp_w = int(d_rpm.get("hp_total_width", 0) or 0)
+                                                if near_fence_edge and 0 < rpm_hp_w < EDGE_FACE_HP_PX:
+                                                    edge_tiny_hp = True
+                                                    hit_during_step = True
+                                                    break
+                                                det_cur = d_rpm
+                                                in_combat = True
+                                                seen_hp_bar = True
+                                                melee_ok = True
+                                                no_hp_approach_tries = 0
+                                                if ranged_pull_next_char:
+                                                    _tap_key(ranged_pull_next_char, 0.08)
+                                                    active_char = ranged_pull_next_char
+                                                    switched_to_pull_next = True
+                                                    smart_char_entered_at = time.perf_counter()
+                                                    smart_mash_combo_idx = 0
+                                                    time.sleep(0.20)
+                                                    task.log_info(f"【远程拉怪】{ranged_pull_char}号位命中并出现红血条（{rpm_hp_w}px），切换至 {ranged_pull_next_char}号位开打")
+                                                hit_during_step = True
+                                                break
+                                if hit_during_step:
+                                    break
+                        if near_fence_edge and (not in_combat or edge_tiny_hp):
+                            _stop_walking()
                             _ensure_unlocked()
-                            task.log_info(f"[????] ???{st['name']}???????????????????")
-                            return "abandoned"
-
-                    # ?? ?? B??????????????? C ????????????? 2.5s???
-                    if ranged_pull_next_char and active_char != ranged_pull_next_char:
-                        _tap_key(ranged_pull_next_char, 0.08)
-                        active_char = ranged_pull_next_char
+                            if _alive():
+                                _tap_key("s", 0.45)
+                            task.log_info(f"【边缘防追圈外】据点「{st['name']}」边缘试探未命中近身怪，已解锁后退并续跑原环线（保留已扫角度）")
+                            return "edge_skip"
+                    hp_w = int(det_cur.get("hp_total_width", 0) or 0)
+                    need_approach = (not in_combat) or (hp_w > 0 and hp_w < CLOSE_HP_WIDTH_PX and not melee_ok)
+                    close_by_spin = False
+                    if need_approach:
+                        _set_farm_state(f"{st['name']} · 贴近锁定目标")
+                        reached, app_hp, app_in_ell, close_by_spin = _approach_target(4.2 if not in_combat else 2.2, locked=is_locked)
+                        if app_hp:
+                            in_combat = True
+                            seen_hp_bar = True
+                        if close_by_spin:
+                            melee_ok = True
+                        last_star_in_ellipse = app_in_ell
+                        if _outside_fence():
+                            if was_locked_any:
+                                _dispatch_mmb(task, screen_guard=world_guard)
+                                time.sleep(0.14)
+                            task.log_info(f"[围栏保护] 靠近目标时超出电子围栏（R={r_m:.0f}m），中止索敌并解锁回中心")
+                            return "out_of_fence"
+                        if not reached:
+                            melee_ok = False
+                            no_hp_approach_tries = 0
+                            tried_ranged_pull = False
+                            # 先不盲按中键脱锁，直接复检是否仍在锁定中，避免中键开关把已锁定目标关掉
+                            det_cur = _relock_sector_180(force_unlock_first=False)
+                            was_locked_any = bool(det_cur and det_cur.get("locked"))
+                            seen_hp_bar = bool(det_cur and det_cur.get("in_combat"))
+                            continue
+                        if not in_combat and not close_by_spin:
+                            # 仍保持锁定但尚未打出红血条且未出现绕圈旋转：允许再贴近；连续 3 次仍打不出血条才解锁放弃
+                            no_hp_approach_tries += 1
+                            if no_hp_approach_tries < 3:
+                                continue
+                            _ensure_unlocked()
+                            no_hp_approach_tries = 0
+                            tried_ranged_pull = False
+                            det_cur = None
+                            continue
+                        no_hp_approach_tries = 0
+                        melee_ok = True
+                    elif hp_w >= CLOSE_HP_WIDTH_PX:
+                        melee_ok = True
+                    # 进战闸门：已识别到红血条，或小地图箭头持续旋转已证实贴近锁定奇波，立刻开始平 A / 丢技能
+                    if not in_combat and not close_by_spin:
+                        continue
+                    # 无论是远程4发命中还是贴近后打出的红血条，进战首拍统一按「拉怪后优先切」切到目标位并重置站场计时
+                    if ranged_pull_next_char and not switched_to_pull_next:
+                        switched_to_pull_next = True
+                        if active_char != ranged_pull_next_char:
+                            _tap_key(ranged_pull_next_char, 0.08)
+                            active_char = ranged_pull_next_char
+                            time.sleep(0.20)
+                            task.log_info(f"【拉怪切人】已打出红血条，优先切换至 {ranged_pull_next_char}号位开打")
                         smart_char_entered_at = time.perf_counter()
                         smart_mash_combo_idx = 0
                         smart_mash_combo_unlock_at = 0.0
                         skill_ready_since.clear()
-                        time.sleep(0.18)
-                        task.log_info(f"???C???????????? {ranged_pull_next_char}??????")
-
                     _stop_walking()
-                    _set_farm_state(f"{st['name']} ? ???????? {fights}?")
-                    while _alive() and time.perf_counter() < deadline:
-                        if _outside_fence(extra_m=3.5):
-                            _ensure_unlocked()
-                            task.log_info(f"[????] ?????????R={r_m:.0f}m???????")
-                            return "out_of_fence"
-                        still_alive = _run_rotation_cycle(
-                            on_far=_combat_step_closer,
-                            min_hp_width=60,
-                            is_out_of_fence=lambda: _outside_fence(extra_m=3.5),
-                        )
-                        f_chk_c = _grab_world()
-                        if f_chk_c is not None:
-                            _update_pose(f_chk_c)
-                            drift_m = math.hypot(cur_pos[0] - combat_ax, cur_pos[1] - combat_ay) / units
-                            if drift_m > 20.0:
-                                _clear_combat_anchor()
-                                task.log_info(f"[??20m??] ??????? {drift_m:.1f}m??? CNN ?????")
-                                if _cnn_scan_burst(3):
-                                    return "shiny_stop"
-                                combat_ax, combat_ay = cur_pos[0], cur_pos[1]
-                                _set_combat_anchor(combat_ax, combat_ay, 20.0)
-                        if not still_alive:
-                            break
-
-                    # ?????? 10 ???? CD + ???? + ?? 1 ??????????
-                    _record_zone_kill(st)
+                    _set_farm_state(f"{st['name']} · 打轴输出（已遇敌 {fights}）")
+                    _run_rotation_cycle(
+                        on_far=lambda lk: _approach_target(1.6, locked=lk, allow_jump=False)[0],
+                        min_hp_width=60,
+                        is_out_of_fence=lambda: _outside_fence(extra_m=3.5),
+                    )
                     f_post = _grab_world()
                     if f_post is not None:
                         _update_pose(f_post)
-                        if _check_shiny_stop(f_post):
-                            return "shiny_stop"
+                        if _outside_fence(extra_m=3.5 if seen_hp_bar else 1.5):
+                            if was_locked_any:
+                                _dispatch_mmb(task, screen_guard=world_guard)
+                                time.sleep(0.14)
+                            task.log_info(f"[围栏保护] 战斗移出电子围栏（R={r_m:.0f}m），解锁并回中心继续绕圈")
+                            return "out_of_fence"
+                        drift_m = math.hypot(cur_pos[0] - combat_ax, cur_pos[1] - combat_ay) / units
+                        if drift_m > 20.0:
+                            _clear_combat_anchor()
+                            task.log_info(f"[战斗20m范围] 已远离原战斗点 {drift_m:.1f}m，触发 CNN 刷闪扫描…")
+                            if _cnn_scan_burst(3):
+                                return "shiny_stop"
+                            combat_ax, combat_ay = cur_pos[0], cur_pos[1]
+                            _set_combat_anchor(combat_ax, combat_ay, 20.0)
                         d_post = _detect_combat_target(f_post, target_name="", ocr=None)
-                        if d_post is not None and (d_post.get("in_combat") or d_post.get("locked")):
+                        if d_post is not None and (d_post.get("locked") or d_post.get("in_combat")):
+                            rn_p, _, _ = _star_ellipse_norm(f_post, d_post)
+                            last_star_in_ellipse = (rn_p <= 1.0)
+                            if d_post.get("in_combat"):
+                                seen_hp_bar = True
+                            else:
+                                # 刚击杀完一只怪，游戏自动锁定下一只较远奇波（仅有八角星无红血条）：重置进战与拉怪标记，先拉怪/靠近出红血条再打
+                                if seen_hp_bar:
+                                    _record_zone_kill(st)
+                                    if _check_shiny_stop(f_post):
+                                        return "shiny_stop"
+                                seen_hp_bar = False
+                                melee_ok = False
+                                no_hp_approach_tries = 0
+                                tried_ranged_pull = False
+                                switched_to_pull_next = False
                             det_cur = d_post
                             continue
-                    det_next = _try_mmb_lock(attempts=1)
-                    if det_next is not None:
-                        task.log_info(f"?????????{st['name']}?????????????????")
-                        det_cur = det_next
+                        # 区分「正常击杀（曾出红血条且星在椭圆内消失）」与「意外脱锁/屏外失锁」
+                        if seen_hp_bar and last_star_in_ellipse:
+                            _record_zone_kill(st)
+                            if _check_shiny_stop(f_post):
+                                return "shiny_stop"
+                            seen_hp_bar = False
+                            was_locked_any = False
+                            melee_ok = False
+                            tried_ranged_pull = False
+                            switched_to_pull_next = False
+                            det_cur = _try_mmb_lock(attempts=3)
+                            if det_cur is not None:
+                                was_locked_any = bool(det_cur.get("locked"))
+                                seen_hp_bar = bool(det_cur.get("in_combat"))
+                                task.log_info(f"【中键续锁】据点「{st['name']}」锁定下一只奇波，继续拉怪靠近开打")
+                            continue
+                        # 意外脱锁或星在椭圆外消失：先不盲按中键解锁（防止中键开关把仍在锁定的目标关掉），直接 180° 扇形重锁
+                        melee_ok = False
+                        tried_ranged_pull = False
+                        det_cur = _relock_sector_180(force_unlock_first=False)
+                        was_locked_any = bool(det_cur and det_cur.get("locked"))
+                        seen_hp_bar = bool(det_cur and det_cur.get("in_combat"))
                         continue
-                    _ensure_unlocked()
-                    return "cleared"
+                    melee_ok = False
+                    tried_ranged_pull = False
+                    det_cur = _try_mmb_lock(attempts=3)
                 return "cleared"
             finally:
                 _clear_combat_anchor()
+                # 战斗结束后补回战斗耗时，且保证至少留足 25s 完成一圈干净的 60% 环线复查
                 now_fin = time.perf_counter()
                 zone_end = min(deadline, max(zone_end + (now_fin - fight_t0), now_fin + 25.0))
 
@@ -1790,15 +2119,19 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
 
         def _reset_after_combat(res_code: str) -> None:
             nonlocal clean_pts_done, merged_on_ring, ring_i, prog_pos, prog_t, last_mmb_probe_t, mmb_abandon_until, w_pulse_on_since, in_ring_pulse_pause
-            clean_pts_done = 0
-            merged_on_ring = False
-            ring_i = _pick_smooth_ring_index()
             now_rc = time.perf_counter()
             prog_pos = (cur_pos[0], cur_pos[1])
             prog_t = now_rc
             last_mmb_probe_t = now_rc
             w_pulse_on_since = 0.0
             in_ring_pulse_pause = False
+            if res_code == "edge_skip":
+                mmb_abandon_until = now_rc + 3.5
+                return
+            clean_pts_done = 0
+            merged_on_ring = False
+            setattr(_farm_inside_zone, "_cw_swept_deg", 0.0)
+            ring_i = _pick_smooth_ring_index()
             if res_code == "abandoned":
                 mmb_abandon_until = now_rc + 4.0
 
@@ -1866,15 +2199,15 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                         _reset_after_combat(res_e)
                         continue
 
-                # 边沿围栏走边慢节拍按中键索敌（先停步防 0.42s 盲滑冲出环线，再快查 2 帧约 0.24s）
-                if now >= mmb_abandon_until and now - last_mmb_probe_t >= 1.35:
+                # 边沿环线流畅巡逻边按中键索敌（每 1.85s 短停 ~0.18s 探查，避免频繁刹车拖慢绕圈速度）
+                if now >= mmb_abandon_until and now - last_mmb_probe_t >= 1.85:
                     last_mmb_probe_t = now
                     _stop_walking()
                     w_pulse_on_since = 0.0
                     in_ring_pulse_pause = True
                     _dispatch_mmb(task, screen_guard=world_guard)
                     d_probe = None
-                    for wait_p in (0.11, 0.13):
+                    for wait_p in (0.08, 0.10):
                         time.sleep(wait_p)
                         f_probe = _grab_world()
                         if f_probe is not None:
@@ -1942,88 +2275,76 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     prog_t = time.perf_counter()
                     continue
 
-                # 顺时针“火车并轨”式高精度 60% 同心环线巡逻：
-                # 1) 未上环时：取角色到环线最近点的顺时针前方 38° 环上引导点平滑曲线并轨；
-                # 2) 并轨上环后：锁定顺时针首个环点为起点，沿 6 个顺时针环点完整走满一圈回到起点（中途遇敌则打完重新并轨重计一圈）。
+                # 顺时针连续圆弧前瞻（Pure Pursuit）45% 同心圆巡逻：
+                # 引导点始终位于当前极角顺时针前方 26°~32° 的圆弧上，全程边走边丝滑微调镜头，走标准圆弧不画折线、不切弦、不频繁刹车。
                 dist_c_m = math.hypot(cur_pos[0] - cx, cur_pos[1] - cy) / units
                 rad_err_m = abs(dist_c_m - ring_r_m)
                 ang_now = math.degrees(math.atan2(cur_pos[1] - cy, cur_pos[0] - cx)) % 360.0
-                dist_g_m = 999.0
-                ring_arrive_m = max(4.5, min(7.0, r_m * 0.22))
                 if not merged_on_ring:
-                    if rad_err_m <= max(4.0, r_m * 0.22):
+                    if rad_err_m <= max(3.5, r_m * 0.18):
                         merged_on_ring = True
                         ring_i = _pick_smooth_ring_index()
                         clean_pts_done = 0
-                        _farm_inside_zone._ring_pt_i = ring_i
-                        _farm_inside_zone._ring_pt_t0 = now
+                        setattr(_farm_inside_zone, "_cw_swept_deg", 0.0)
+                        setattr(_farm_inside_zone, "_cw_prev_ang", ang_now)
                         setattr(_farm_inside_zone, "_ring_stalls", 0)
-                        task.log_info(f"[环线并轨] 已平滑并入 60% 顺时针环线，以环点 {ring_i + 1}/6 为起点开始绕圈")
+                        task.log_info(f"[环线并轨] 已平滑并入 50% 顺时针圆环（R={ring_r_m:.1f}m），开始连续圆弧绕圈")
                     else:
-                        carrot_deg = (ang_now - 38.0) % 360.0
+                        # 未上环时向目标圆环顺时针前方 34° 切入，平滑贴环
+                        carrot_deg = (ang_now - 34.0) % 360.0
                         gx = cx + r_u * math.cos(math.radians(carrot_deg))
                         gy = cy + r_u * math.sin(math.radians(carrot_deg))
-                        dist_g_m = math.hypot(gx - cur_pos[0], gy - cur_pos[1]) / units
                         _set_farm_state(f"{st['name']} · 顺时针并轨进环（距中心 {dist_c_m:.0f}m）")
                 if merged_on_ring:
-                    _set_farm_state(f"{st['name']} · 顺时针绕圈 {clean_pts_done + 1}/{len(ring_pts)}（距中心 {dist_c_m:.0f}m）")
-                    gx, gy = ring_pts[ring_i % len(ring_pts)]
-                    # 软护栏防出圈：距中心超过 82% 围栏半径时温和向环内拉回
-                    if dist_c_m > r_m * 0.82:
-                        gx = 0.65 * gx + 0.35 * cx
-                        gy = 0.65 * gy + 0.35 * cy
-                    dist_g_m = math.hypot(gx - cur_pos[0], gy - cur_pos[1]) / units
-                    ring_pt_t0 = getattr(_farm_inside_zone, "_ring_pt_t0", now)
-                    if getattr(_farm_inside_zone, "_ring_pt_i", -1) != ring_i:
-                        _farm_inside_zone._ring_pt_i = ring_i
-                        _farm_inside_zone._ring_pt_t0 = now
-                        setattr(_farm_inside_zone, "_ring_stalls", 0)
-                        ring_pt_t0 = now
-                    # 顺时针越过判定：角色已贴环且顺时针走过当前环点方位角（0°~35°），直接平滑切往下一环点，避免回头补踩点画折线
-                    cw_past = (ring_angles_cw[ring_i % len(ring_pts)] - ang_now) % 360.0
-                    passed_cw = (0.0 < cw_past <= 35.0) and (rad_err_m <= max(4.5, r_m * 0.25)) and ((now - ring_pt_t0) >= 0.45)
-                    if dist_g_m <= ring_arrive_m or passed_cw or (now - ring_pt_t0) >= 6.5:
-                        ring_i = (ring_i + 1) % len(ring_pts)
-                        clean_pts_done += 1
-                        _farm_inside_zone._ring_pt_i = ring_i
-                        _farm_inside_zone._ring_pt_t0 = now
-                        setattr(_farm_inside_zone, "_ring_stalls", 0)
+                    prev_ang = getattr(_farm_inside_zone, "_cw_prev_ang", ang_now)
+                    # 数学角顺时针为递减，计算本帧顺时针推进角（限制单帧跳变 <=45° 防定位抖动虚增）
+                    step_cw = (prev_ang - ang_now) % 360.0
+                    if 0.0 < step_cw <= 45.0 and dist_c_m >= max(2.5, ring_r_m * 0.40):
+                        cw_swept = float(getattr(_farm_inside_zone, "_cw_swept_deg", 0.0)) + step_cw
+                        setattr(_farm_inside_zone, "_cw_swept_deg", cw_swept)
+                    else:
+                        cw_swept = float(getattr(_farm_inside_zone, "_cw_swept_deg", 0.0))
+                    setattr(_farm_inside_zone, "_cw_prev_ang", ang_now)
+                    clean_pts_done = min(len(ring_pts), int(cw_swept // 56.0))
+                    if cw_swept >= 340.0:
+                        clean_pts_done = len(ring_pts)
                         continue
+                    _set_farm_state(f"{st['name']} · 顺时针绕圈 {min(len(ring_pts), clean_pts_done + 1)}/{len(ring_pts)}（{cw_swept:.0f}° · 距中心 {dist_c_m:.0f}m）")
+                    # 动态半径纠偏 + 弦切外向曲率补偿：抵消前瞻点内切效应，贴合标准圆环不再偏内圈
+                    target_r_m = ring_r_m * 1.07
+                    if dist_c_m > r_m * 0.72:
+                        target_r_m = ring_r_m * 0.78
+                    elif dist_c_m > ring_r_m + 2.0:
+                        target_r_m = ring_r_m * 0.90
+                    elif dist_c_m < ring_r_m - 1.5:
+                        target_r_m = ring_r_m * 1.18
+                    lookahead_deg = 22.0 if rad_err_m <= 2.5 else 28.0
+                    carrot_deg = (ang_now - lookahead_deg) % 360.0
+                    target_r_u = target_r_m * units
+                    gx = cx + target_r_u * math.cos(math.radians(carrot_deg))
+                    gy = cy + target_r_u * math.sin(math.radians(carrot_deg))
                 bearing_g = math.degrees(math.atan2(gy - cur_pos[1], gx - cur_pos[0])) % 360.0
                 delta_g = abs(((bearing_g - cur_heading + 180.0) % 360.0) - 180.0)
-                if delta_g > 35.0:
-                    # 一次性在 200px 线性区内分步转正镜头（最多 3 步），再立刻连续按 W 积极起步，不原地磨蹭触发卡障
+                if delta_g > 42.0:
+                    # 仅大角度偏差（>42°，如刚起步或刚绕障）才短停转正，正常圆弧行走全程不停步
                     _stop_walking()
                     for _turn_step in range(3):
                         cur_heading = _turn_toward_bearing(task, cur_heading, bearing_g, px_per_deg=px_per_deg)
-                        setattr(_update_pose, "_turn_lock_until", time.perf_counter() + 0.55)
-                        time.sleep(0.04)
-                        if abs(((bearing_g - cur_heading + 180.0) % 360.0) - 180.0) <= 30.0:
+                        setattr(_update_pose, "_turn_lock_until", time.perf_counter() + 0.45)
+                        time.sleep(0.03)
+                        if abs(((bearing_g - cur_heading + 180.0) % 360.0) - 180.0) <= 28.0:
                             break
                     _keep_walking(1.2)
-                    w_pulse_on_since = time.perf_counter()
                     in_ring_pulse_pause = False
-                    prog_t = w_pulse_on_since
+                    prog_t = time.perf_counter()
                     prog_pos = (cur_pos[0], cur_pos[1])
-                    time.sleep(0.10)
+                    time.sleep(0.06)
                 else:
+                    # 连续按 W 边走边微调镜头，不再每 0.3~0.4s 脉冲松键刹车
                     cur_heading = _turn_toward_bearing(task, cur_heading, bearing_g, px_per_deg=px_per_deg)
                     _keep_walking(1.2)
-                    now_p = time.perf_counter()
-                    if w_pulse_on_since <= 0.0:
-                        w_pulse_on_since = now_p
                     in_ring_pulse_pause = False
-                    # 脉冲式按 W 轻降速（~80% 占空比）：常规按 0.46s 松 0.11s，临近环点或转弯略收至 0.32s 松 0.10s，压住惯性防过冲
-                    near_or_turn = (merged_on_ring and dist_g_m <= ring_arrive_m + 3.0) or (delta_g > 20.0)
-                    pulse_hold_s = 0.32 if near_or_turn else 0.46
-                    pulse_rest_s = 0.10 if near_or_turn else 0.11
-                    if (now_p - w_pulse_on_since) >= pulse_hold_s:
-                        _stop_walking()
-                        in_ring_pulse_pause = True
-                        time.sleep(pulse_rest_s)
-                        w_pulse_on_since = 0.0
-                    else:
-                        time.sleep(0.06)
+                    time.sleep(0.06)
         finally:
             _stop_walking()
             _ensure_unlocked()

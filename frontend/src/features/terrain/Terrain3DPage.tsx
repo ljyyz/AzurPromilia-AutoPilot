@@ -7,7 +7,7 @@ import { api } from '@/lib/api'
 import { useConfigItem, useEggs, useGeometry, useMaps, useOfficialPoints, useReports, useRoutes, useSightings, useViewer } from '@/lib/queries'
 import { useRouteDraft } from '@/stores/routeDraft'
 import { useUi } from '@/stores/ui'
-import type { Discovery, ElevationField, Route, TrajectoryPoint } from '@/lib/types'
+import type { ColliderBoxes, Discovery, ElevationField, Route, TrajectoryPoint } from '@/lib/types'
 import { bearingNorthCwToWorldDeg, getBearingTrackPose, resolveDiscoveryDisplay } from '@/lib/discovery-utils'
 import { cycleStart, isFresh } from '@/features/map/data'
 import {
@@ -188,6 +188,29 @@ function createProgram(gl: WebGLRenderingContext, vsSrc: string, fsSrc: string):
   return p
 }
 
+function decodeFloat32B64(b64?: string): Float32Array {
+  if (!b64) return new Float32Array(0)
+  try {
+    const bin = atob(b64)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return new Float32Array(bytes.buffer)
+  } catch {
+    return new Float32Array(0)
+  }
+}
+
+function decodeUint32B64(b64?: string): Uint32Array {
+  if (!b64) return new Uint32Array(0)
+  try {
+    const bin = atob(b64)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return new Uint32Array(bytes.buffer)
+  } catch {
+    return new Uint32Array(0)
+  }
+}
 
 function Terrain3DView({
   mesh,
@@ -196,6 +219,9 @@ function Terrain3DView({
   actualTrack,
   markers,
   diagnostics,
+  colliderBoxes,
+  showColliderStructs,
+  showColliderTrees,
   scanRadiusM,
   showCorridor,
   showGroundSlice,
@@ -221,6 +247,9 @@ function Terrain3DView({
   actualTrack: ActualTrackPoint[]
   markers: Point3DMarker[]
   diagnostics: ReplayDiagnostics
+  colliderBoxes?: ColliderBoxes | null
+  showColliderStructs: boolean
+  showColliderTrees: boolean
   scanRadiusM: number
   showCorridor: boolean
   showGroundSlice: boolean
@@ -247,15 +276,31 @@ function Terrain3DView({
     egg: null,
   })
   const camRef = useRef({ yaw: -0.68, pitch: 0.62, dist: 2.05, panX: 0, panZ: 0 })
+  const decodedColliders = useMemo(() => {
+    if (!colliderBoxes) return null
+    return {
+      scale: colliderBoxes.scale || 1,
+      ox: colliderBoxes.ox || 0,
+      oz: colliderBoxes.oz || 0,
+      verts: decodeFloat32B64(colliderBoxes.verts_b64),
+      tris: decodeUint32B64(colliderBoxes.tris_b64),
+      vStarts: colliderBoxes.mesh_vert_starts || [],
+      tStarts: colliderBoxes.mesh_tri_starts || [],
+      instances: decodeFloat32B64(colliderBoxes.instances_b64),
+      trees: decodeFloat32B64(colliderBoxes.trees_b64),
+    }
+  }, [colliderBoxes])
 
   const stateRef = useRef({
-    samples, actualTrack, markers, diagnostics, scanRadiusM,
+    samples, actualTrack, markers, diagnostics, decodedColliders,
+    showColliderStructs, showColliderTrees, scanRadiusM,
     showCorridor, showGroundSlice, showActualTrack, showActualCoverage,
     showReplayDiag, replayOpen, replayProgress,
     exaggeration, tintBlend,
   })
   stateRef.current = {
-    samples, actualTrack, markers, diagnostics, scanRadiusM,
+    samples, actualTrack, markers, diagnostics, decodedColliders,
+    showColliderStructs, showColliderTrees, scanRadiusM,
     showCorridor, showGroundSlice, showActualTrack, showActualCoverage,
     showReplayDiag, replayOpen, replayProgress,
     exaggeration, tintBlend,
@@ -358,6 +403,44 @@ function Terrain3DView({
        }`,
     )
 
+    const colliderProg = createProgram(
+      gl,
+      `attribute vec3 aPos;
+       attribute vec3 aNorm;
+       attribute vec2 aUv;
+       attribute float aKind;
+       uniform mat4 uMvp;
+       varying vec3 vNorm;
+       varying vec2 vUv;
+       varying float vKind;
+       void main() {
+         vNorm = aNorm;
+         vUv = aUv;
+         vKind = aKind;
+         gl_Position = uMvp * vec4(aPos, 1.0);
+       }`,
+      `precision mediump float;
+       uniform sampler2D uTex;
+       uniform float uHasTex;
+       varying vec3 vNorm;
+       varying vec2 vUv;
+       varying float vKind;
+       void main() {
+         vec3 n = normalize(vNorm);
+         vec3 light = normalize(vec3(0.45, 0.85, 0.35));
+         float diff = 0.44 + 0.56 * max(dot(n, light), 0.0);
+         if (vKind > 0.5) {
+           vec3 treeBase = mix(vec3(0.14, 0.45, 0.22), vec3(0.24, 0.64, 0.30), smoothstep(-0.2, 0.9, n.y));
+           gl_FragColor = vec4(treeBase * diff, 1.0);
+           return;
+         }
+         vec3 grayCol = vec3(0.56, 0.59, 0.63);
+         vec3 texCol = uHasTex > 0.5 ? texture2D(uTex, clamp(vUv, 0.0, 1.0)).rgb : grayCol;
+         // 全部未染色区域（含陡坡、崖壁与山洞内部）直接用 2D 地图贴图染色，陡面/洞壁略压暗以保留立体层次
+         vec3 baseCol = uHasTex > 0.5 ? mix(texCol * 0.72, texCol, smoothstep(0.15, 0.60, n.y)) : grayCol;
+         gl_FragColor = vec4(baseCol * diff, 1.0);
+       }`,
+    )
 
     const alphaProg = createProgram(
       gl,
@@ -498,6 +581,10 @@ function Terrain3DView({
     const diagPtPosBuf = gl.createBuffer()!
     const diagPtColBuf = gl.createBuffer()!
     const diagPtSizeBuf = gl.createBuffer()!
+    const colPosBuf = gl.createBuffer()!
+    const colNormBuf = gl.createBuffer()!
+    const colUvBuf = gl.createBuffer()!
+    const colKindBuf = gl.createBuffer()!
 
     gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf)
     gl.bufferData(gl.ARRAY_BUFFER, uvArr, gl.STATIC_DRAW)
@@ -536,6 +623,157 @@ function Terrain3DView({
     let diagLineVertCount = 0
     let diagFanVertCount = 0
     let diagPtVertCount = 0
+    let colVertCount = 0
+    let builtColKey = ''
+
+    const rebuildColliders = (
+      exag: number,
+      dec: {
+        scale: number
+        ox: number
+        oz: number
+        verts: Float32Array
+        tris: Uint32Array
+        vStarts: number[]
+        tStarts: number[]
+        instances: Float32Array
+        trees: Float32Array
+      } | null,
+      showStructs: boolean,
+      showTrees: boolean,
+    ) => {
+      const key = `${exag.toFixed(2)}:${showStructs ? 1 : 0}:${showTrees ? 1 : 0}:${dec ? dec.instances.length : 0}:${dec ? dec.trees.length : 0}`
+      if (key === builtColKey) return
+      builtColKey = key
+      if (!dec || (!showStructs && !showTrees)) {
+        colVertCount = 0
+        return
+      }
+      const pos: number[] = []
+      const norm: number[] = []
+      const uv: number[] = []
+      const kindAttr: number[] = []
+      const invSpanX = 1.0 / Math.max(1e-6, xMax - xMin)
+      const invSpanY = 1.0 / Math.max(1e-6, yMax - yMin)
+
+      if (showStructs && dec.instances.length >= 17) {
+        const inst = dec.instances
+        const nInst = Math.floor(inst.length / 17)
+        const sc = dec.scale
+        const ox = dec.ox
+        const oz = dec.oz
+        const verts = dec.verts
+        const tris = dec.tris
+        const vStarts = dec.vStarts
+        const tStarts = dec.tStarts
+
+        for (let i = 0; i < nInst; i++) {
+          const base = i * 17
+          const mx0 = inst[base + 13], my0 = inst[base + 14]
+          const mx1 = inst[base + 15], my1 = inst[base + 16]
+          if (mx1 < xMin || mx0 > xMax || my1 < yMin || my0 > yMax) continue
+
+          const mId = Math.round(inst[base])
+          const vs0 = vStarts[mId]
+          const ts0 = tStarts[mId]
+          const ts1 = tStarts[mId + 1]
+          if (ts0 === undefined || ts1 === undefined || ts1 <= ts0) continue
+
+          const m00 = inst[base + 1], m01 = inst[base + 2], m02 = inst[base + 3], m03 = inst[base + 4]
+          const m10 = inst[base + 5], m11 = inst[base + 6], m12 = inst[base + 7], m13 = inst[base + 8]
+          const m20 = inst[base + 9], m21 = inst[base + 10], m22 = inst[base + 11], m23 = inst[base + 12]
+
+          const xf = (vi: number): [number, number, number, number, number] => {
+            const o = (vs0 + vi) * 3
+            const lx = verts[o], ly = verts[o + 1], lz = verts[o + 2]
+            const wx = m00 * lx + m01 * ly + m02 * lz + m03
+            const wy = m10 * lx + m11 * ly + m12 * lz + m13
+            const wz = m20 * lx + m21 * ly + m22 * lz + m23
+            const mapX = (wx - ox) * sc
+            const mapY = (wz - oz) * sc
+            const p = to3D(mapX, mapY, wy, exag)
+            const u = (mapX - xMin) * invSpanX
+            const v = (yMax - mapY) * invSpanY
+            return [p[0], p[1], p[2], u, v]
+          }
+
+          for (let t = ts0; t + 2 < ts1; t += 3) {
+            const p0 = xf(tris[t])
+            const p1 = xf(tris[t + 1])
+            const p2 = xf(tris[t + 2])
+            const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2]
+            const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2]
+            let nx = uy * vz - uz * vy
+            let ny = uz * vx - ux * vz
+            let nz = ux * vy - uy * vx
+            const nl = Math.hypot(nx, ny, nz) || 1
+            nx /= nl; ny /= nl; nz /= nl
+            if (ny < 0) { nx = -nx; ny = -ny; nz = -nz }
+            pos.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2])
+            norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz)
+            uv.push(p0[3], p0[4], p1[3], p1[4], p2[3], p2[4])
+            kindAttr.push(0, 0, 0)
+          }
+        }
+      }
+
+      if (showTrees && dec.trees.length >= 5) {
+        const tr = dec.trees
+        const nT = Math.floor(tr.length / 5)
+        const SEGS = 8
+        const dirs = Array.from({ length: SEGS }, (_, k) => {
+          const ang = (k / SEGS) * Math.PI * 2
+          return [Math.cos(ang), Math.sin(ang)] as const
+        })
+        const mkPt = (mx: number, my: number, alt: number): [number, number, number, number, number] => {
+          const p = to3D(mx, my, alt, exag)
+          return [p[0], p[1], p[2], (mx - xMin) * invSpanX, (yMax - my) * invSpanY]
+        }
+        for (let i = 0; i < nT; i++) {
+          const cx = tr[i * 5], a0 = tr[i * 5 + 1], cy = tr[i * 5 + 2], rMap = tr[i * 5 + 3], a1 = tr[i * 5 + 4]
+          if (cx + rMap < xMin || cx - rMap > xMax || cy + rMap < yMin || cy - rMap > yMax) continue
+          const topCenter = mkPt(cx, cy, a1)
+          const botRing = dirs.map(([dx, dy]) => mkPt(cx + rMap * dx, cy + rMap * dy, a0))
+          const topRing = dirs.map(([dx, dy]) => mkPt(cx + rMap * dx, cy + rMap * dy, a1))
+          for (let k = 0; k < SEGS; k++) {
+            const k2 = (k + 1) % SEGS
+            const b0 = botRing[k], b1 = botRing[k2]
+            const t0 = topRing[k], t1 = topRing[k2]
+            const [dx0, dy0] = dirs[k]
+            const [dx1, dy1] = dirs[k2]
+            const snx = (dx0 + dx1) * 0.5, snz = (dy0 + dy1) * 0.5
+            const snl = Math.hypot(snx, snz) || 1
+            const nx = snx / snl, nz = snz / snl
+            // 侧面两个三角形（圆柱体壁）
+            pos.push(b0[0], b0[1], b0[2], b1[0], b1[1], b1[2], t1[0], t1[1], t1[2])
+            norm.push(nx, 0.15, nz, nx, 0.15, nz, nx, 0.15, nz)
+            uv.push(b0[3], b0[4], b1[3], b1[4], t1[3], t1[4])
+            kindAttr.push(1, 1, 1)
+
+            pos.push(b0[0], b0[1], b0[2], t1[0], t1[1], t1[2], t0[0], t0[1], t0[2])
+            norm.push(nx, 0.15, nz, nx, 0.15, nz, nx, 0.15, nz)
+            uv.push(b0[3], b0[4], t1[3], t1[4], t0[3], t0[4])
+            kindAttr.push(1, 1, 1)
+
+            // 顶面封盖三角形
+            pos.push(topCenter[0], topCenter[1], topCenter[2], t0[0], t0[1], t0[2], t1[0], t1[1], t1[2])
+            norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0)
+            uv.push(topCenter[3], topCenter[4], t0[3], t0[4], t1[3], t1[4])
+            kindAttr.push(1, 1, 1)
+          }
+        }
+      }
+
+      colVertCount = pos.length / 3
+      gl.bindBuffer(gl.ARRAY_BUFFER, colPosBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.STATIC_DRAW)
+      gl.bindBuffer(gl.ARRAY_BUFFER, colNormBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(norm), gl.STATIC_DRAW)
+      gl.bindBuffer(gl.ARRAY_BUFFER, colUvBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(uv), gl.STATIC_DRAW)
+      gl.bindBuffer(gl.ARRAY_BUFFER, colKindBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(kindAttr), gl.STATIC_DRAW)
+    }
 
     const rebuildGeometry = (
       exag: number,
@@ -1168,6 +1406,9 @@ function Terrain3DView({
         actualTrack: curActual,
         markers: curMarkers,
         diagnostics: curDiag,
+        decodedColliders: curDecCol,
+        showColliderStructs: curShowStructs,
+        showColliderTrees: curShowTrees,
         scanRadiusM: curRadius,
         showCorridor: curCorr,
         showGroundSlice: curSlice,
@@ -1180,6 +1421,7 @@ function Terrain3DView({
         tintBlend: tBlend,
       } = stateRef.current
       rebuildGeometry(exag, curSamples, curActual, curMarkers, curDiag, curRadius, curReplayOpen, curReplayProg)
+      rebuildColliders(exag, curDecCol, curShowStructs, curShowTrees)
 
       const cam = camRef.current
       const centerY = ((mesh.altMax - mesh.altMin) * 0.35) * altScaleBase * exag
@@ -1215,6 +1457,20 @@ function Terrain3DView({
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf)
       gl.drawElements(gl.TRIANGLES, indexArr.length, gl.UNSIGNED_SHORT, 0)
 
+      // Experimental: Full static collider 3D models (2D map top-down projection + gray sides)
+      if (colVertCount > 0) {
+        gl.useProgram(colliderProg)
+        gl.uniformMatrix4fv(gl.getUniformLocation(colliderProg, 'uMvp'), false, mvp)
+        gl.uniform1f(gl.getUniformLocation(colliderProg, 'uHasTex'), hasTex)
+        gl.activeTexture(gl.TEXTURE0)
+        gl.bindTexture(gl.TEXTURE_2D, tex)
+        gl.uniform1i(gl.getUniformLocation(colliderProg, 'uTex'), 0)
+        bindAttr(colliderProg, 'aPos', colPosBuf, 3)
+        bindAttr(colliderProg, 'aNorm', colNormBuf, 3)
+        bindAttr(colliderProg, 'aUv', colUvBuf, 2)
+        bindAttr(colliderProg, 'aKind', colKindBuf, 1)
+        gl.drawArrays(gl.TRIANGLES, 0, colVertCount)
+      }
 
       // Translucent layers with hardware STENCIL-BUFFER UNION (zero corner/self-overlap double-blending!)
       const hasPlannedAlpha = (curSlice && sliceVertCount > 0) || (curCorr && tubeVertCount > 0)
@@ -1921,6 +2177,8 @@ export function Terrain3DPage() {
   const [replayProgress, setReplayProgress] = useState(0)
   const [showSpawns, setShowSpawns] = useState(true)
   const [showEggs, setShowEggs] = useState(true)
+  const [showColliderStructs, setShowColliderStructs] = useState(true)
+  const [showColliderTrees, setShowColliderTrees] = useState(false)
   const [resetTick, setResetTick] = useState(0)
   const [perf, setPerf] = useState({ fps: 0, ms: 0 })
   const [textureImg, setTextureImg] = useState<HTMLImageElement | null>(null)
@@ -2514,6 +2772,25 @@ export function Terrain3DPage() {
               </label>
             </div>
 
+            {geometryQuery.data?.collider_boxes && (
+              <div className="space-y-1.5 border-t border-white/10 pt-2.5">
+                <div className="text-[10px] font-medium tracking-wide text-amber-300/90">
+                  实验性：原始碰撞体叠层
+                </div>
+                <label className="flex cursor-pointer items-center justify-between py-0.5">
+                  <span className="text-slate-200">
+                    全量障碍模型：建筑/桥/山洞/崖岩（{geometryQuery.data.collider_boxes.struct_count}）
+                  </span>
+                  <Switch checked={showColliderStructs} onCheckedChange={setShowColliderStructs} />
+                </label>
+                <label className="flex cursor-pointer items-center justify-between py-0.5">
+                  <span className="text-slate-200">
+                    树木 / 柱体轮廓（{geometryQuery.data.collider_boxes.tree_count}）
+                  </span>
+                  <Switch checked={showColliderTrees} onCheckedChange={setShowColliderTrees} />
+                </label>
+              </div>
+            )}
 
             {/* 3. 地形与高度参数 */}
             <div className="space-y-2 border-t border-white/10 pt-2.5">
@@ -2718,6 +2995,9 @@ export function Terrain3DPage() {
             actualTrack={actualTrack}
             markers={markers}
             diagnostics={diagnostics}
+            colliderBoxes={geometryQuery.data?.collider_boxes ?? null}
+            showColliderStructs={showColliderStructs}
+            showColliderTrees={showColliderTrees}
             scanRadiusM={scanRadiusM}
             showCorridor={showCorridor}
             showGroundSlice={showGroundSlice}

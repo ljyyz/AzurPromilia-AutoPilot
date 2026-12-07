@@ -1349,6 +1349,13 @@ class Api:
                                 from src.map.terrain import _load_transform
                                 tf = _load_transform(Path(self.root), mid)
                                 extra['terrain'] = {**th, **tf}
+                    try:
+                        from src.map.terrain import load_collider_boxes
+                        cb = load_collider_boxes(Path(self.root), mid)
+                        if cb:
+                            extra['collider_boxes'] = cb
+                    except Exception:
+                        pass
                     tp_obs_file = Path(self.root) / 'special_kibo_outputs' / 'tp_observations.json'
                     if tp_obs_file.is_file():
                         try:

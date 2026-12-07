@@ -229,6 +229,22 @@ export interface TpLanding {
   samples?: number
 }
 
+export interface ColliderBoxes {
+  scale: number
+  ox: number
+  oz: number
+  verts_b64: string
+  tris_b64: string
+  mesh_vert_starts: number[]
+  mesh_tri_starts: number[]
+  instances_b64: string
+  struct_count: number
+  tri_count: number
+  trees_b64: string
+  tree_count: number
+  raw_total: number
+}
+
 export interface MapGeometry {
   image_available?: boolean
   revision?: string
@@ -245,6 +261,7 @@ export interface MapGeometry {
   habitat_catalog?: HabitatCatalog
   elevation?: ElevationField | null
   terrain?: TerrainHeightmap | null
+  collider_boxes?: ColliderBoxes | null
   explore_areas?: ExploreArea[]
   tp_landings?: TpLanding[]
   units_per_meter: number
