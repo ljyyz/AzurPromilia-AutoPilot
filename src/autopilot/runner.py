@@ -1751,7 +1751,7 @@ class AutopilotPatrolRunner:
         stats["fixes_accepted"] += 1
         calib["minimap_accepted"] += 1
         self.task._minimap_localizations = getattr(self.task, "_minimap_localizations", 0) + 1
-        self._raw_fixes.append((fix.captured_at, tuple(fix.position), float(getattr(fix, 'error', 0.0) or 0.0)))
+        self._raw_fixes.append((fix.captured_at, tuple(fix.position), float(getattr(fix, 'sigma', 0.0) or 0.0)))
         # 原生测量的独立发现旁路；不依赖本 tick 的临时值或是否开启影子模块。
         journal = getattr(self.task, '_discoveries', None)
         if journal is not None and getattr(journal, 'site_binding_enabled', False) and self.backend in ('sift', 'sift_b', 'phase_f', 'direct_d', 'spectral_e'):
@@ -2012,7 +2012,7 @@ class AutopilotPatrolRunner:
         recent = [f for f in self._raw_fixes if f[0] >= since]
         if len(recent) >= 2 and recent[-1][0] - recent[0][0] >= self.STUCK_MIN_SPAN_S:
             # 1a) 不确定度门控：窗口内任意帧定位误差 > 1.5m 时视为定位不可靠，直接不判卡
-            if any((len(f) >= 3 and float(f[2]) > 1.5 * U) for f in recent):
+            if float(getattr(st, 'position_sigma', 0.0) or 0.0) > 1.5 * U or any((len(f) >= 3 and float(f[2]) > 1.5 * U) for f in recent):
                 return False
             net_moved = math.dist(recent[0][1], recent[-1][1])
             # 1b) 累计有效路径长度（过滤 <=0.35m 原地微抖，保留真实飞行位移；若出现瞬时大回跳则直接不判卡）
