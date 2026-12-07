@@ -2780,10 +2780,11 @@ class SpecialKiboScanTask(BaseGameTask):
                 checkpoint()
                 return True
             parked = self.executor.interaction.park_map_cursor(self.get_game_hwnd(), frame.shape, input_guard)
-            if parked is None:
-                raise NavigationError('停稳位置复核未确认大地图鼠标停放')
-            # 不复用光标停放前的图像做取证。
-            frame, stamp = fresh_map_frame(time.perf_counter())
+            if parked is not None:
+                # 仅在成功停放光标时重新取一帧；未确认停放不阻断大地图定位
+                frame, stamp = fresh_map_frame(time.perf_counter())
+            else:
+                self.log_info('停稳位置复核：大地图鼠标停放未确认，直接继续大地图定位')
         checkpoint()
         measurement, uncertainty = self._patrol_locate_bigmap_position(frame, stamp, checkpoint)
         checkpoint()
@@ -2840,7 +2841,7 @@ class SpecialKiboScanTask(BaseGameTask):
             self.get_game_hwnd(), frame.shape,
             lambda: game_input_allowed(self))
         if parked is None:
-            raise NavigationError("大地图鼠标停放未确认")
+            self.log_info("大地图鼠标停放未确认，跳过停放直接继续定位")
         # 停光标后又可能触发一次重绘，同样等稳定再拍最终证据帧。
         self._patrol_budget()
         if self._diagnostic_screen(frame) != "bigmap" or not 0 <= time.perf_counter()-stamp <= .75:

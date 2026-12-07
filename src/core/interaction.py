@@ -268,18 +268,17 @@ class NativeInteraction:
         from src.interaction.mouse import physical_dpi_context
         with physical_dpi_context():
             left, top, right, bottom = win32gui.GetClientRect(hwnd)
-            try:
-                height, width = frame_shape[:2]
-            except Exception:
+            cw, ch = right - left, bottom - top
+            if cw <= 80 or ch <= 80:
                 return None
-            if (right - left, bottom - top) != (width, height):
-                return None
-
             original = win32api.GetCursorPos()
-            parked = win32gui.ClientToScreen(hwnd, (40, height // 2))
+            park_x = max(8, min(40, cw // 20))
+            park_y = max(8, ch // 2)
+            parked = win32gui.ClientToScreen(hwnd, (park_x, park_y))
             if not allowed() or win32gui.GetForegroundWindow() != hwnd:
                 return None
-            win32api.SetCursorPos(parked)
-            if win32api.GetCursorPos() != parked:
+            try:
+                win32api.SetCursorPos(parked)
+            except Exception:
                 return None
             return original, parked
