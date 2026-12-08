@@ -376,6 +376,7 @@ class DiscoveryJournal:
             if saved_buoy_fids is None:
                 saved_buoy_fids = self._saved_buoy_crop_fids = set()
             buoy_dir = getattr(self.sightings, 'directory', None) if self.sightings is not None else None
+            egg_buoy_dir = (self.egg_path.parent / 'egg_evidence') if self.egg_path is not None else None
             for idx_r, r in enumerate(result.readings or ()):
                 rd_dict = dict(
                     category=r.category,
@@ -387,10 +388,11 @@ class DiscoveryJournal:
                 )
                 crop_bgr = getattr(r, 'crop_bgr', None)
                 crop_key = (str(result.frame_id), idx_r)
-                if crop_bgr is not None and buoy_dir is not None and crop_key not in saved_buoy_fids:
+                target_buoy_dir = egg_buoy_dir  if r.category == 'egg' else buoy_dir
+                if crop_bgr is not None and target_buoy_dir is not None and crop_key not in saved_buoy_fids:
                     try:
                         fname = _buoy_crop_filename(result.frame_id, idx_r)
-                        if _enqueue_buoy_crop_write(buoy_dir / fname, crop_bgr):
+                        if _enqueue_buoy_crop_write(target_buoy_dir / fname, crop_bgr):
                             saved_buoy_fids.add(crop_key)
                             if len(saved_buoy_fids) > 256:
                                 saved_buoy_fids.clear()
@@ -1078,6 +1080,32 @@ class DiscoveryJournal:
                 continue
             candidates.append(icon)
         eggs = detect_egg_minimap(frame, world_visible=True)
+        # 启用小地图 CNN 时，旧蛋模板/轮廓只作初筛提案，必须由 CNN 复核确认（低置信进入候选弱信号）
+        clf = getattr(self.detector, 'classifier', None) if cnn_selected else None
+        if clf is not None and eggs:
+            verified_eggs = []
+            for egg in eggs:
+                ec = self._shared_center(egg)
+                if any(math.dist(ec, self._shared_center(ce)) <= 6*scale for ce in cnn_eggs):
+                    verified_eggs.append(egg)
+                    continue
+                pred = clf.predict_frame_icon(frame, ec)
+                if pred is not None and pred.label == 'egg' and pred.confidence >= 0.85 and pred.margin >= 0.40:
+                    verified_eggs.append(egg)
+                else:
+                    if (pred is not None and pred.label == 'egg' and 0.45 <= pred.confidence < 0.85
+                            and pose is not None and len(pose) == 2 and pixel_radius > 0):
+                        dx_px, dy_px = float(ec[0]) - float(map_center[0]), float(ec[1]) - float(map_center[1])
+                        dist_px = math.hypot(dx_px, dy_px)
+                        if dist_px > 1.0:
+                            est_m = min(float(self.radius_m), dist_px / float(pixel_radius) * float(self.radius_m))
+                            self._record_weak_signal(
+                                label='egg', confidence=float(pred.confidence),
+                                position=(round(float(pose[0]) + (dx_px / dist_px) * est_m * float(self.units), 1),
+                                          round(float(pose[1]) + (-dy_px / dist_px) * est_m * float(self.units), 1)),
+                                timestamp=float(self._clock.time()), run_id=run_id, proposal='egg_minimap_proposal')
+                    rejected.append((ec, 'cnn', 'cnn_egg_veto'))
+            eggs = verified_eggs
         if cnn_selected:
             candidates, eggs, cnn_eggs = self._arbitrate_special_cnn(
                 candidates, eggs, cnn_eggs, rejected, scale=scale)
