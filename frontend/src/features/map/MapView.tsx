@@ -424,7 +424,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     card.append(copyButton, copyMessage)
 
     // autoPan: false —— 不让 Leaflet 平移地图腾空间，翻转由下面的重锚逻辑负责，行为可预测。
-    const popup = L.popup({ maxWidth: 320, minWidth: 240, autoPan: false, closeButton: true })
+    const popup = L.popup({ maxWidth: 320, maxHeight: 320, minWidth: 240, autoPan: false, closeButton: true })
       .setLatLng(toLatLng(point.x, point.y))
       .setContent(card)
     map.openPopup(popup)
