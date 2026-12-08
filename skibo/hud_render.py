@@ -1,4 +1,5 @@
 """小型HUD离屏抗锯齿绘制；纯图片，不创建窗口或游戏输入。"""
+import math
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -7,6 +8,14 @@ from skibo.hud_model import HUD_WIDTH, HUD_HEIGHT, BUTTON_RECT, MINIMAP_RECT, pr
 
 SCALE = 3
 FONT_SIZES = dict(small=12, body=13, title=14, metric=17)
+# 右侧三行指标（计数/线路/剩余时间）按实际墨迹对齐，而不是按槽位框：
+# 三枚图标墨迹 bbox 左缘同为 178、右缘同为 190（视觉宽度 12）；
+# 垂直中心对齐各自行文字墨迹中心；图标墨迹右缘到文字框左缘 196 固定 6px。
+METRIC_ICON_INK_LEFT = 178
+METRIC_ICON_INK_RIGHT = 190
+METRIC_TEXT_LEFT = 196
+# 三行等距排布：垂直中心 65 / 91 / 117，行距统一 26px，避免上两行与倒计时行间距不齐。
+METRIC_ICON_CENTERS = (65.0, 91.0, 117.0)
 
 
 def _font(size, *, numeric=False):
@@ -65,6 +74,47 @@ def render_hud(state):
         draw.ellipse(box(bounds), fill=(*colors[color], 255) if fill else None,
                      outline=(*colors[color], 255), width=round(width * SCALE))
 
+    def route_icon(center):
+        """lucide route 矢量：左下空心圆 + 右上空心圆 + S 形连线，墨迹恰好 178..190。"""
+        left, right = METRIC_ICON_INK_LEFT, METRIC_ICON_INK_RIGHT
+        scale = (right - left) / 20.0  # 24 视箱中图标横跨 x=2..22 共 20 单位
+
+        def point(x, y):
+            return left + (x - 2.) * scale, center + (y - 12.) * scale
+
+        def ring(cx, cy, outer=4.):
+            ellipse((*point(cx - outer, cy - outer), *point(cx + outer, cy + outer)),
+                    width=1.6)
+        ring(6., 19.)   # 左下空心圆
+        ring(18., 5.)   # 右上空心圆
+        path = [point(9., 19.), point(17.5, 19.)]
+        for step in range(1, 13):   # 右凸半圆：底部圆心右侧向上收回到中线
+            angle = math.pi * step / 12
+            path.append(point(17.5 + 3.5 * math.sin(angle), 15.5 + 3.5 * math.cos(angle)))
+        path.append(point(6.5, 12.))
+        for step in range(1, 13):   # 左凸半圆：反向绕到顶部圆心左侧
+            angle = math.pi * step / 12
+            path.append(point(6.5 - 3.5 * math.sin(angle), 8.5 + 3.5 * math.cos(angle)))
+        path.append(point(15., 5.))
+        line(path, width=1.6)
+
+    def flag_icon(center):
+        """旗杆 + 三角旗 + 底部圆点；墨迹左缘 178、右缘 190，垂直中心 center。"""
+        left, right = METRIC_ICON_INK_LEFT, METRIC_ICON_INK_RIGHT
+        top = center - 9.5
+        pole = left + 2.5
+        line([(pole, top), (pole, top + 16)], width=1.2)
+        draw.polygon([tuple(round(v * SCALE) for v in point)
+                      for point in ((pole, top), (right + .8, top + 4), (pole, top + 8))],
+                     fill=(*colors['muted_foreground'], 255))
+        ellipse((left, top + 14, left + 5, top + 19), fill=True)  # 底部圆点：旗杆立在这个点位上
+
+    def clock_icon(center):
+        """时间：12px 圆环 + 指针；墨迹左缘 178、右缘 190，垂直中心 center。"""
+        left = METRIC_ICON_INK_LEFT
+        ellipse((left, center - 6, left + 12, center + 6))
+        line([(left + 6, center - 3), (left + 6, center + 1), (left + 9, center + 2)], width=1.2)
+
     rounded((.5, .5, HUD_WIDTH - .5, HUD_HEIGHT - .5), 'background', radius=12)
     text(state.route_title, (8, 6, 220, 29), font='title')
     if state.action:
@@ -81,9 +131,13 @@ def render_hud(state):
         elif path:
             px, py = path[0]
             ellipse((px-1.5, py-1.5, px+1.5, py+1.5))
-    if minimap.target is not None:
-        px, py = minimap.target
-        ellipse((px-4, py-4, px+4, py+4), 'primary', width=1.7)
+    # 巡航态航点只画小圆点：不编号、不插旗，当前点位同样是圆点。
+    if not state.recording_id and not state.coordinates_only:
+        for point in minimap.waypoints:
+            if point is None:
+                continue
+            px, py = point
+            ellipse((px-1.6, py-1.6, px+1.6, py+1.6), fill=True)
     if minimap.position is not None:
         px, py = minimap.position
         arrow = heading_chevron(minimap.position, state.heading)
@@ -109,12 +163,13 @@ def render_hud(state):
               'primary' if state.running else 'muted_foreground')
     ellipse((181, 39, 185, 43), status, fill=True)
     text(state.info or state.status, (190, 32, 274, 51), color=status, font='small')
-    ellipse((179, 60, 188, 69))
-    text(state.point_metric, (196, 53, 274, 78), font='metric')
-    line([(179, 92), (182, 85), (188, 92), (191, 85)])
-    text(state.route_metric, (196, 78, 274, 103), font='metric')
+    # 三行图标按墨迹对齐：左缘 178、右缘 190，垂直中心对齐各自行文字墨迹中心。
+    flag_icon(METRIC_ICON_CENTERS[0])
+    text(state.point_metric, (METRIC_TEXT_LEFT, 52, 274, 78), font='metric')
+    route_icon(METRIC_ICON_CENTERS[1])
+    text(state.route_metric, (METRIC_TEXT_LEFT, 78, 274, 104), font='metric')
     if not state.recording_id:
-        ellipse((178, 112, 191, 125))
-        line([(184, 114), (184, 119), (188, 121)])
-        text(state.task_eta, (196, 104, 274, 133), font='body')
+        clock_icon(METRIC_ICON_CENTERS[2])
+        # task_eta 是剩余时间粗估；「剩余约X分钟」较宽，用 small 字号并放宽右界避免省略号。
+        text(state.task_eta, (METRIC_TEXT_LEFT, 104, 279, 130), font='small')
     return image.resize((HUD_WIDTH, HUD_HEIGHT), Image.Resampling.LANCZOS)
