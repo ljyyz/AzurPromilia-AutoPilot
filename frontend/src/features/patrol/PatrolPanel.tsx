@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, Crosshair, MapPin, Pause, Play, RotateCcw, Square, Zap } from 'lucide-react'
+import { ChevronDown, Crosshair, MapPin, Pause, Play, Repeat, RotateCcw, Square, Zap } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Panel } from '@/components/shell/Panel'
 import { Button } from '@/components/ui/button'
@@ -38,6 +38,7 @@ import {
   type PatrolStartContext,
   type PatrolStartWrite,
 } from '@/lib/patrol-state'
+import { ChildSessionBar } from './ChildSessionBar'
 import { LiveStatus } from './LiveStatus'
 import { LastResult } from './LastResult'
 import { MissingResourcesNotice } from '@/features/setup/MissingResourcesNotice'
@@ -72,7 +73,7 @@ export function PatrolPanel() {
   const following = flightMode === 'recorded_follow'
   const locked = active || preparing || followPending
   const conversionProblem = conversion?.converting ? '正在切换为航线巡航，请稍候' : (conversion?.error ?? '')
-  // 点开始巡航后自动把面板滑到顶部，露出实时状态卡片（LiveStatus 在最上方）。
+  // 点开始巡航后自动把面板滑到顶部，露出实时状态卡片。
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const wasActive = useRef(false)
   useEffect(() => {
@@ -125,7 +126,7 @@ export function PatrolPanel() {
       }
     >
       <div ref={scrollRef} className="min-w-0 max-w-full" data-patrol-panel-content>
-        <LastResult />
+        <ChildSessionBar locked={locked} />
         {!active && mode.kind === 'real' && typeof snapshot.info?.['跟飞前台交接'] === 'string' &&
           !snapshot.info['跟飞前台交接'].startsWith('已确认') &&
           <p role="status" className="mb-3 rounded-lg border border-warning/25 px-3 py-2 text-xs">{snapshot.info['跟飞前台交接']}</p>}
@@ -135,17 +136,19 @@ export function PatrolPanel() {
             <p className="mt-0.5 leading-relaxed text-muted-foreground">{mode.hint}</p>
           </div>
         )}
-        <MissingResourcesNotice />
         {!schema.data?.ready ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">
+          <p className="py-6 text-center text-sm text-muted-foreground">
             {schema.error?.message ?? schema.data?.hint ?? '加载任务配置…'}
           </p>
         ) : (
           <>
+            <LastResult />
+            <MissingResourcesNotice />
             {active ? <LiveStatus /> : <GateSummary />}
             <ModeSection locked={locked} conversion={conversion} onConversionChange={setConversion} />
             <RouteList locked={locked || conversion?.converting === true} />
             <PatrolMapDropdown locked={locked || readonly} />
+            <PatrolLoopControl locked={locked || readonly} />
             <PatrolScheduleCard readonly={readonly} />
             <label className="mt-3 flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border/60 bg-muted/25 px-3 py-2.5 text-xs transition-colors hover:bg-muted/45">
               <span>
@@ -159,6 +162,91 @@ export function PatrolPanel() {
         )}
       </div>
     </Panel>
+  )
+}
+
+function PatrolLoopControl({ locked }: { locked: boolean }) {
+  const loopItem = useConfigItem('巡航循环次数')
+  const write = useConfigSet()
+  const configPending = useConfigPending()
+  const current = typeof loopItem?.value === 'number' && Number.isInteger(loopItem.value) ? loopItem.value : 1
+  const mode: 'once' | 'infinite' | 'custom' = current === 0 ? 'infinite' : current === 1 ? 'once' : 'custom'
+  const [customVal, setCustomVal] = useState(current > 1 ? String(current) : '3')
+
+  useEffect(() => {
+    if (current > 1) setCustomVal(String(current))
+  }, [current])
+
+  const disabled = locked || configPending || !loopItem
+  const commit = (next: number) => {
+    const clamped = Math.max(0, Math.min(999, Math.trunc(next)))
+    if (clamped === current || disabled) return
+    write.mutate({ key: '巡航循环次数', value: clamped })
+  }
+
+  return (
+    <div className="mt-3 rounded-xl border border-border/60 bg-muted/25 px-3 py-2 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex items-center gap-2 font-medium text-foreground">
+          <Repeat className="size-3.5 shrink-0 text-muted-foreground" />
+          巡航循环
+        </span>
+        <div className="flex items-center gap-1 rounded-lg bg-muted/70 p-0.5 text-[11px]" role="group" aria-label="巡航循环模式">
+          {([
+            ['once', '单轮', 1],
+            ['infinite', '无限循环', 0],
+            ['custom', '指定轮数', Math.max(2, Number.parseInt(customVal, 10) || 3)],
+          ] as const).map(([key, label, targetVal]) => (
+            <button
+              key={key}
+              type="button"
+              disabled={disabled}
+              onClick={() => commit(targetVal)}
+              className={`rounded-md px-2 py-0.5 font-medium transition-colors disabled:opacity-50 ${
+                mode === key ? 'bg-card text-primary shadow-2xs' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {mode === 'custom' && (
+        <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/40 pt-2">
+          <span className="text-[11px] text-muted-foreground">连续执行轮数（含跨图往返）</span>
+          <div className="relative flex items-center">
+            <input
+              type="number"
+              min={2}
+              max={999}
+              aria-label="指定循环轮数"
+              disabled={disabled}
+              value={customVal}
+              onChange={(e) => setCustomVal(e.target.value)}
+              onBlur={() => {
+                const parsed = Number.parseInt(customVal, 10)
+                if (Number.isFinite(parsed) && parsed >= 2) commit(parsed)
+                else setCustomVal(String(Math.max(2, current)))
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  const parsed = Number.parseInt(customVal, 10)
+                  if (Number.isFinite(parsed) && parsed >= 2) commit(parsed)
+                }
+              }}
+              className="h-6 w-20 rounded-md border border-border bg-background pr-6 pl-2 text-right font-mono text-[11px] outline-none focus:border-primary disabled:opacity-50"
+            />
+            <span className="pointer-events-none absolute right-2 text-[10px] text-muted-foreground">轮</span>
+          </div>
+        </div>
+      )}
+      {mode === 'infinite' && (
+        <p className="mt-1.5 text-[11px] text-muted-foreground">
+          跑完当前图或跨图队列后将自动往返循环，直到手动停止或触发急停热键。
+        </p>
+      )}
+      {write.error && <p role="alert" className="mt-1 text-[11px] text-destructive">{write.error.message}</p>}
+    </div>
   )
 }
 

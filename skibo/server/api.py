@@ -37,7 +37,7 @@ PANIC_HOTKEY_KEY = '急停热键'
 START_HOTKEY_KEY = '启动热键'
 
 CATEGORIES = [
-    ('base', '基础与模式', ['运行模式', '地图', '扫描方式', '校准策略', '截图后端']),
+    ('base', '基础与模式', ['运行模式', '地图', '扫描方式', '校准策略', '截图后端', '巡航循环次数']),
     ('camera', '镜头与起飞', ['巡航控制方式', '镜头导航方案', '镜头转向灵敏度(像素/度)', '镜头灵敏度在线标定', '镜头转向反向',
                               '镜头转向死区(度)', '镜头单次转向上限(像素)', '停键点按S刹车', '刹车点按时长(秒)',
                               '终点允许小地图确认', '镜头弧线过点', 'A大角快速转向', 'A跟随宽容恢复', 'B大角两阶段转向', 'B预测偏航恢复', 'B实测航迹镜头纠正', PIVOT_TAP_SCALE_CONFIG_KEY, '起飞方式',
@@ -1090,6 +1090,10 @@ class Api:
                     cur_mid, _ = self._resolve_task_map(current.get('地图'))
                     if cur_mid in clean_multi:
                         patch['巡航航线'] = list(clean_multi[cur_mid])
+                elif key == '巡航循环次数':
+                    if type(value) is not int or not (0 <= value <= 999):
+                        raise ValueError('巡航循环次数必须是 0~999 的整数（0=无限循环，1=单轮）')
+                    patch[key] = int(value)
                 elif key == PIVOT_TAP_SCALE_CONFIG_KEY:
                     if (type(value) not in (int, float) or not 0.60 <= value <= 1.60
                             or not math.isfinite(value)):
@@ -1349,6 +1353,13 @@ class Api:
                                 from src.map.terrain import _load_transform
                                 tf = _load_transform(Path(self.root), mid)
                                 extra['terrain'] = {**th, **tf}
+                    try:
+                        from src.map.terrain import load_collider_boxes
+                        cb = load_collider_boxes(Path(self.root), mid)
+                        if cb:
+                            extra['collider_boxes'] = cb
+                    except Exception:
+                        pass
                     tp_obs_file = Path(self.root) / 'special_kibo_outputs' / 'tp_observations.json'
                     if tp_obs_file.is_file():
                         try:
@@ -1524,6 +1535,26 @@ class Api:
 
     def map_tile_path(self, mid, z, x, y, revision=''):
         return self._display_service().path(self._display_job(mid), z, x, y, revision)
+
+    def release_runtime_models(self):
+        """Drop process-wide OCR caches after the last local runtime has stopped."""
+        import sys
+
+        engines = set()
+        ranges = sys.modules.get('src.perception.range_ocr')
+        if ranges is not None:
+            with ranges._SHARED_LOCK:
+                engines.update(ranges._SHARED_ENGINES.values())
+                ranges._SHARED_ENGINES.clear()
+        ocr = sys.modules.get('src.core.ocr')
+        if ocr is not None:
+            with ocr._OCR_LOCK:
+                if ocr._OCR is not None:
+                    engines.add(ocr._OCR)
+                    ocr._OCR = None
+        for engine in engines:
+            with engine._lock:
+                engine._ocr_model = None
 
     def close_map_display(self):
         service = self._map_display
@@ -1912,7 +1943,10 @@ class Api:
             else:
                 routes_out.append(r)
         return {'ok': True, 'readonly': self.readonly, 'route_store': {
-            'active_route_id': store['active_route_id'], 'routes': routes_out}}
+            'active_route_id': store['active_route_id'],
+            'folders': list(store.get('folders') or []),
+            'routes': routes_out,
+        }}
 
     def route_store(self, mid):
         return self._route_result(self._route_viewer(mid).route_store_state(mid))
@@ -1949,6 +1983,58 @@ class Api:
             if self.readonly:
                 return {'ok': True, 'readonly': True}
             return self._route_result(self._route_viewer(mid).delete_route(mid, route_id))
+
+    def set_routes_folder(self, mid, route_ids, folder):
+        with self._lock:
+            if error := self._config_write_error():
+                raise ValueError(error)
+            if self.readonly:
+                return {'ok': True, 'readonly': True}
+            return self._route_result(self._route_viewer(mid).set_routes_folder(mid, route_ids, folder))
+
+    def manage_route_folder(self, mid, action, name, new_name=None, *, delete_routes=False):
+        with self._lock:
+            if error := self._config_write_error():
+                raise ValueError(error)
+            if self.readonly:
+                return {'ok': True, 'readonly': True}
+            return self._route_result(
+                self._route_viewer(mid).manage_route_folder(
+                    mid, action, name, new_name, delete_routes=bool(delete_routes)
+                )
+            )
+
+    def routehub_route_meta(self, hub_id: str) -> dict:
+        """从 APAP 路线库公开接口读取单条路线的原文件夹名与作者名（只读，失败优雅降级）。"""
+        import re
+        import urllib.request
+
+        rid = str(hub_id or '').strip()
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', rid):
+            return {'ok': False, 'folder_id': '', 'folder_title': '', 'author': '', 'title': ''}
+        url = f'https://ap.88480721.xyz/api/routes/{rid}'
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': 'APAP-Client/1.0', 'Accept': 'application/json'})
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                raw = json.loads(resp.read().decode('utf-8', 'replace'))
+            item = raw.get('item') if isinstance(raw, dict) else None
+            if not isinstance(item, dict):
+                return {'ok': False, 'folder_id': '', 'folder_title': '', 'author': '', 'title': ''}
+            author_obj = item.get('author')
+            author = ''
+            if isinstance(author_obj, dict):
+                author = str(author_obj.get('display_name') or author_obj.get('username') or '').strip()
+            elif isinstance(author_obj, str):
+                author = author_obj.strip()
+            return {
+                'ok': True,
+                'folder_id': str(item.get('folder_id') or '').strip(),
+                'folder_title': str(item.get('folder_title') or '').strip(),
+                'author': author,
+                'title': str(item.get('title') or '').strip(),
+            }
+        except Exception:
+            return {'ok': False, 'folder_id': '', 'folder_title': '', 'author': '', 'title': ''}
 
     def generate_route_previews(self, mid, scope='pending'):
         if error := self._config_write_error():

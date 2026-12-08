@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -196,6 +197,18 @@ class DiagExportBody(BaseModel, extra='forbid'):
     open_folder: StrictBool = True
 
 
+class RouteFolderManageBody(BaseModel, extra='forbid'):
+    action: StrictStr
+    name: StrictStr
+    new_name: StrictStr | None = None
+    delete_routes: StrictBool = False
+
+
+class RoutesFolderAssignBody(BaseModel, extra='forbid'):
+    route_ids: list[StrictStr] = Field(min_length=1, max_length=300)
+    folder: StrictStr = ''
+
+
 class DiscoveryEvidenceExportBody(BaseModel, extra='forbid'):
     map_id: StrictStr
     items: list[dict[str, Any]]
@@ -266,7 +279,8 @@ def _route_call(fn, *args):
 
 
 def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
-               static_dir: Path | None = None, allow_resource_install: bool = False) -> FastAPI:
+               static_dir: Path | None = None, allow_resource_install: bool = False,
+               child_worker_stop=None) -> FastAPI:
     root = Path(root)
     api = Api(runtime, root, readonly=readonly)
     api.resource_install_enabled = allow_resource_install
@@ -327,6 +341,8 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
                           or (read_path.startswith('/api/maps/') and
                               (read_path.endswith(('/trial-discoveries', '/observations', '/diagnose'))
                                or '/discovery-images/' in read_path)))
+        if child_worker_stop is not None and request.url.path == '/api/health':
+            protected_read = True
         if (protected_read or request.method not in ('GET', 'HEAD', 'OPTIONS')) and not token_ok(request.headers.get(TOKEN_HEADER)):
             return JSONResponse({'ok': False, 'error': 'missing or invalid token'}, 401)
         return await call_next(request)
@@ -334,13 +350,26 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
     # ── 引擎 ────────────────────────────────────────────────
 
     @app.get('/api/health')
-    def health():
+    def health(request: Request):
         from src.tasks.recorded_follow import FOCUS_WAIT_SECONDS
         simulated = bool(getattr(runtime, 'simulate', False))
+        child_info = {} if child_worker_stop is None else {'worker_pid': os.getpid()}
+        native_window = (api.desktop_chrome is not None or
+                         (child_worker_stop is not None and request.headers.get('x-apap-native-window') == 'true'))
         return {'ok': True, 'readonly': api.readonly, 'simulate': simulated, 'clients': hub.clients,
-                'native_window': api.desktop_chrome is not None, 'build': api.identity.summary(),
+                'native_window': native_window, 'build': api.identity.summary(), **child_info,
                 **({} if simulated else {'recorded_follow_focus_wait_s': FOCUS_WAIT_SECONDS,
                                          'recorded_follow_auto_focus': True})}
+
+    if child_worker_stop is not None:
+        from skibo.child_session import begin_runtime_shutdown
+
+        @app.post('/api/child-worker/shutdown', include_in_schema=False)
+        def shutdown_worker(require_idle: bool = False):
+            if not begin_runtime_shutdown(runtime, require_idle=require_idle):
+                return JSONResponse({'ok': False, 'error': '请先停止后台子会话的巡航任务'}, 409)
+            child_worker_stop.set()
+            return {'ok': True}
 
     @app.get('/api/environment')
     def environment():
@@ -730,6 +759,25 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
     def delete_route(mid: str, rid: str):
         return _route_call(api.delete_route, mid, rid)
 
+    @app.post('/api/maps/{mid}/route-folders')
+    def manage_route_folder(mid: str, body: RouteFolderManageBody):
+        res = _route_call(
+            api.manage_route_folder, mid, body.action, body.name, body.new_name,
+            delete_routes=body.delete_routes,
+        )
+        hub.publish({'type': 'routes_changed', 'map_id': mid})
+        return res
+
+    @app.post('/api/maps/{mid}/routes/folder')
+    def set_routes_folder(mid: str, body: RoutesFolderAssignBody):
+        res = _route_call(api.set_routes_folder, mid, body.route_ids, body.folder)
+        hub.publish({'type': 'routes_changed', 'map_id': mid})
+        return res
+
+    @app.get('/api/routehub/route-meta/{hub_id}')
+    async def routehub_route_meta(hub_id: str):
+        return await asyncio.to_thread(api.routehub_route_meta, hub_id)
+
     @app.post('/api/maps/{mid}/routes/generate')
     def generate_route_previews(mid: str, body: RouteGenerateBody):
         return _route_call(api.generate_route_previews, mid, body.scope)
@@ -869,6 +917,8 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
 
     @app.post('/api/app/restart')
     def restart_app():
+        if child_worker_stop is not None:
+            return JSONResponse({'ok': False, 'error': '请通过桌面端重新连接子会话'}, 409)
         # 用户显式重启：写保护由令牌/Host中间件承担，业务在 Api.restart_app，不写用户数据。
         response = _ok(api.restart_app())
         response.headers['Cache-Control'] = 'no-store'

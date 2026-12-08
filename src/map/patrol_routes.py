@@ -135,6 +135,29 @@ GATHER_SECONDS_MAX = 30.0
 FARM_SECONDS_MAX = 180.0
 FARM_MODES = frozenset(('orbit', 'spot'))
 FARM_ACTION_TOKENS = FARM_ACTIONS
+#: 路线文件夹名称长度、每图文件夹数量与每图航线数量上限。
+MAX_FOLDER_NAME_LEN = 60
+MAX_FOLDERS_PER_MAP = 100
+MAX_ROUTES_PER_MAP = 300
+
+
+def normalize_folder_name(raw, *, allow_empty=True) -> str:
+    """规范化并校验路线文件夹名称（拒绝控制字符，最长 60 字）。"""
+    if raw is None:
+        text = ''
+    elif isinstance(raw, str):
+        text = raw.strip()
+    else:
+        raise RouteError('文件夹名称必须是文本')
+    if not text:
+        if allow_empty:
+            return ''
+        raise RouteError('文件夹名称不能为空')
+    if len(text) > MAX_FOLDER_NAME_LEN:
+        raise RouteError(f'文件夹名称不能超过 {MAX_FOLDER_NAME_LEN} 个字符')
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise RouteError('文件夹名称不能包含控制字符')
+    return text
 
 
 def is_recorded_path(route_id, follow_mode=None):
@@ -155,6 +178,7 @@ class PatrolRoute:
     recorded_vertical: dict | None = None
     macro_track: dict | None = None
     farm_profile: dict | None = None
+    folder: str = ''
 
     @property
     def is_farm_route(self):
@@ -171,6 +195,7 @@ class PatrolRoute:
 
     def to_dict(self):
         return {'id': self.route_id, 'name': self.name,
+                **({'folder': self.folder} if self.folder else {}),
                 **({'input_track': deepcopy(self.input_track)} if self.input_track is not None else {}),
                 **({'macro_track': deepcopy(self.macro_track)} if self.macro_track is not None else {}),
                 **({'farm_profile': deepcopy(self.farm_profile)} if self.farm_profile is not None else {}),
@@ -353,6 +378,10 @@ def validate_route(data, world_map=None):
         name = _text(data.get('name', ''))
     except RouteError:
         fail('航线名称或 ID 无效', 'route_name', '航线名称须为160字以内的文本。', field='name')
+    try:
+        folder = normalize_folder_name(data.get('folder', ''), allow_empty=True)
+    except RouteError as exc:
+        fail(str(exc), 'route_folder', str(exc), field='folder')
     follow_mode = data.get('follow_mode')
     if 'follow_mode' in data and follow_mode != 'recorded_path':
         fail('未知的跟随方式', 'follow_mode', '手飞录制航线可设为 recorded_path；普通航线请省略此字段。', field='follow_mode')
@@ -718,7 +747,7 @@ def validate_route(data, world_map=None):
             **({'skill_cooldowns': skill_cooldowns} if skill_cooldowns else {}),
         }
     route = PatrolRoute(identity, name, tuple(result), follow_mode, track, mode, digest,
-                        actions_version, edit, vertical, macro_track, farm_profile)
+                        actions_version, edit, vertical, macro_track, farm_profile, folder)
     if len(json.dumps(route.to_dict(), ensure_ascii=False, separators=(',', ':')).encode('utf-8')) > MAX_ROUTE_DOCUMENT_BYTES:
         fail('航线 JSON 超过 4 MiB。', 'route_size', '请按原始分段导出，不会截断输入轨。')
     if world_map is not None:
@@ -756,6 +785,10 @@ def parse_route_document(data, map_id, world_map=None):
     normalized = dict(raw)
     if normalized.get('name') is None:
         normalized['name'] = ''
+    if normalized.get('folder') is None:
+        normalized['folder'] = ''
+    if not normalized.get('folder') and isinstance(data.get('folder'), str) and data.get('folder').strip():
+        normalized['folder'] = data.get('folder').strip()
     if isinstance(raw.get('waypoints'), list):
         normalized['waypoints'] = []
         for point in raw['waypoints']:
@@ -803,6 +836,12 @@ def _read(path):
             active = state.get('active_route_id')
             if active is not None and active not in state['routes']:
                 raise RouteError('当前激活的航线不存在')
+            raw_folders = state.get('folders')
+            if raw_folders is not None:
+                if not isinstance(raw_folders, list):
+                    raise RouteError('航线文件夹列表无效')
+                for fname in raw_folders:
+                    normalize_folder_name(fname, allow_empty=False)
         return data
     except (OSError, ValueError, TypeError) as exc:
         raise RouteError(f'无法读取航线库：{exc}') from exc
@@ -841,10 +880,28 @@ def list_routes(world_map, path=None):
         if cached is not None and cached[0] == version and cached[1] is world_map:
             return deepcopy(cached[2])
         state = _read(target)['maps'].get(map_identity(world_map), {})
-        result = {'active_route_id': state.get('active_route_id'), 'routes': [
+        routes_out = [
             {**validate_route(raw, world_map).to_dict(),
              'is_default': raw.get('id') in DEFAULT_ROUTE_IDS}
-            for raw in state.get('routes', {}).values()]}
+            for raw in state.get('routes', {}).values()
+        ]
+        folders_out: list[str] = []
+        seen_folders: set[str] = set()
+        for fname in state.get('folders') or ():
+            clean = normalize_folder_name(fname, allow_empty=True)
+            if clean and clean not in seen_folders:
+                seen_folders.add(clean)
+                folders_out.append(clean)
+        for item in routes_out:
+            clean = item.get('folder') or ''
+            if clean and clean not in seen_folders:
+                seen_folders.add(clean)
+                folders_out.append(clean)
+        result = {
+            'active_route_id': state.get('active_route_id'),
+            'folders': folders_out,
+            'routes': routes_out,
+        }
         if len(_LISTED) >= 16:
             _LISTED.clear()
         _LISTED[key] = (version, world_map, result)  # 持有地图对象，防止 id 复用
@@ -865,13 +922,113 @@ def save_route(world_map, route, *, activate=True, path=None):
         existing = state['routes'].get(parsed.route_id)
         if existing is not None and 'input_track' in existing and parsed.input_track != existing['input_track']:
             raise RouteError('原始输入轨不可改写；请保留原轨，通过派生编辑修改执行路径，或另存为新航线。')
-        if parsed.route_id not in state['routes'] and len(state['routes']) >= 100:
-            raise RouteError('每张地图最多 100 条航线')
+        if parsed.route_id not in state['routes'] and len(state['routes']) >= MAX_ROUTES_PER_MAP:
+            raise RouteError(f'每张地图最多 {MAX_ROUTES_PER_MAP} 条航线')
         state['routes'][parsed.route_id] = parsed.to_dict()
+        if parsed.folder:
+            folders = list(state.get('folders') or ())
+            if parsed.folder not in folders:
+                if len(folders) >= MAX_FOLDERS_PER_MAP:
+                    raise RouteError(f'每张地图最多 {MAX_FOLDERS_PER_MAP} 个文件夹')
+                folders.append(parsed.folder)
+                state['folders'] = folders
         if activate:
             state['active_route_id'] = parsed.route_id
         _write(target, data)
     return parsed
+
+
+def set_routes_folder(world_map, route_ids, folder, path=None):
+    """批量修改指定航线所属文件夹（空串表示移回默认/未分组）；不触碰原始输入轨。"""
+    clean_folder = normalize_folder_name(folder, allow_empty=True)
+    if not isinstance(route_ids, (list, tuple)) or not route_ids:
+        raise RouteError('请至少选择一条航线')
+    ids = [str(rid or '').strip() for rid in route_ids if str(rid or '').strip()]
+    if not ids:
+        raise RouteError('航线 ID 无效')
+    target = Path(path or DEFAULT_PATH)
+    with _LOCK:
+        data = _read(target)
+        state = data['maps'].setdefault(map_identity(world_map), {'active_route_id': None, 'routes': {}})
+        for rid in ids:
+            if rid not in state['routes']:
+                raise RouteError(f'未知的航线 ID：{rid}')
+        if clean_folder:
+            folders = list(state.get('folders') or ())
+            if clean_folder not in folders:
+                if len(folders) >= MAX_FOLDERS_PER_MAP:
+                    raise RouteError(f'每张地图最多 {MAX_FOLDERS_PER_MAP} 个文件夹')
+                folders.append(clean_folder)
+                state['folders'] = folders
+        for rid in ids:
+            raw = dict(state['routes'][rid])
+            if clean_folder:
+                raw['folder'] = clean_folder
+            else:
+                raw.pop('folder', None)
+            state['routes'][rid] = raw
+        _write(target, data)
+
+
+def manage_route_folder(world_map, action, name, new_name=None, *, delete_routes=False, path=None):
+    """管理地图下的路线文件夹：create（新建）/ rename（重命名）/ delete（删除文件夹）。"""
+    act = str(action or '').strip().lower()
+    if act not in ('create', 'rename', 'delete'):
+        raise RouteError('不支持的文件夹操作，仅支持 create / rename / delete')
+    clean_name = normalize_folder_name(name, allow_empty=False)
+    target = Path(path or DEFAULT_PATH)
+    with _LOCK:
+        data = _read(target)
+        state = data['maps'].setdefault(map_identity(world_map), {'active_route_id': None, 'routes': {}})
+        folders = []
+        for f in state.get('folders') or ():
+            cf = normalize_folder_name(f, allow_empty=True)
+            if cf and cf not in folders:
+                folders.append(cf)
+        for raw in state['routes'].values():
+            cf = normalize_folder_name(raw.get('folder', ''), allow_empty=True)
+            if cf and cf not in folders:
+                folders.append(cf)
+
+        if act == 'create':
+            if clean_name not in folders:
+                if len(folders) >= MAX_FOLDERS_PER_MAP:
+                    raise RouteError(f'每张地图最多 {MAX_FOLDERS_PER_MAP} 个文件夹')
+                folders.append(clean_name)
+        elif act == 'rename':
+            clean_new = normalize_folder_name(new_name, allow_empty=False)
+            if clean_name not in folders:
+                raise RouteError(f'文件夹不存在：{clean_name}')
+            if clean_new != clean_name:
+                next_folders = []
+                for f in folders:
+                    mapped = clean_new if f == clean_name else f
+                    if mapped not in next_folders:
+                        next_folders.append(mapped)
+                folders = next_folders
+                for rid, raw in list(state['routes'].items()):
+                    if normalize_folder_name(raw.get('folder', ''), allow_empty=True) == clean_name:
+                        updated = dict(raw)
+                        updated['folder'] = clean_new
+                        state['routes'][rid] = updated
+        elif act == 'delete':
+            folders = [f for f in folders if f != clean_name]
+            for rid, raw in list(state['routes'].items()):
+                if normalize_folder_name(raw.get('folder', ''), allow_empty=True) == clean_name:
+                    if delete_routes and rid not in DEFAULT_ROUTE_IDS:
+                        del state['routes'][rid]
+                        if state.get('active_route_id') == rid:
+                            state['active_route_id'] = None
+                    else:
+                        updated = dict(raw)
+                        updated.pop('folder', None)
+                        state['routes'][rid] = updated
+
+        if folders:
+            state['folders'] = folders
+        else:
+            state.pop('folders', None)
+        _write(target, data)
 
 
 def set_active_route(world_map, route_id, path=None):

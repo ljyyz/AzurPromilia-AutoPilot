@@ -23,7 +23,7 @@ _飞遍星原，记录每一次特别的发现。_
 - **多线巡航与路线规划**：支持多地图、多线路连续运行，提供可视化航线编辑与路线库导入导出。
 - **探索扫描与记录**：支持常驻扫描与发现记录管理，方便整理日常探索进度与点位信息。
 - **一键资源与更新**：支持软件内多源下载大地图底图，并提供在线检查更新与自动覆盖升级。
-- **繁体中文客户端支持**：任务配置「游戏语言」选 **繁體中文**，或启动加 `--game-locale zh_TW`，OCR 结果会自动转简体后参与识别；维护与扩展见 [docs/ZH_TW_ADAPTATION.md](docs/ZH_TW_ADAPTATION.md)。
+- **繁体中文客户端支持**：任务配置「游戏语言」选 **繁體中文**，或启动加 `--game-locale zh_TW`，OCR 结果会自动转简体后参与识别。
 
 ---
 
@@ -49,7 +49,7 @@ _飞遍星原，记录每一次特别的发现。_
 
 ## 🛠️ 从源码运行
 
-需提前准备 Python 3.12（推荐 [uv](https://docs.astral.sh/uv/)）、Node.js 22+ 与 WebView2 Runtime：
+需提前准备 Python 3.12（推荐 [uv](https://docs.astral.sh/uv/)）、Node.js 22.13+（22.x）或 24+ 与 WebView2 Runtime：
 
 ```powershell
 git clone https://github.com/xeKapw/AzurPromilia-AutoPilot.git

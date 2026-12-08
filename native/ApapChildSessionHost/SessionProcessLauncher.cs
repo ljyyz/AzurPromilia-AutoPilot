@@ -1,0 +1,377 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
+
+namespace Apap.ChildSession;
+
+internal sealed record LaunchResult(bool Ok, int Pid, string Message);
+
+internal sealed record LaunchRequest(uint SessionId, string Exe, string Args, string? Cwd, bool NoWindow, bool Elevated)
+{
+    public string[] WorkerArguments(string mode)
+    {
+        var arguments = new List<string>
+        {
+            mode, SessionId.ToString(), "--exe", Exe, "--args-b64", Convert.ToBase64String(Encoding.UTF8.GetBytes(Args))
+        };
+        if (Cwd is not null) arguments.AddRange(["--cwd", Cwd]);
+        if (NoWindow) arguments.Add("--no-window");
+        if (Elevated) arguments.Add("--elevated");
+        return arguments.ToArray();
+    }
+}
+
+internal static class SessionProcessLauncher
+{
+    private static readonly string[] InteractiveAnchors = ["explorer", "sihost", "ctfmon", "taskhostw"];
+
+    public static bool HasInteractiveDesktop(uint sessionId)
+    {
+        foreach (string name in InteractiveAnchors)
+        {
+            foreach (var process in Process.GetProcessesByName(name))
+            {
+                using (process)
+                {
+                    try
+                    {
+                        if ((uint)process.SessionId == sessionId)
+                            return true;
+                    }
+                    catch (InvalidOperationException) { }
+                    catch (Win32Exception) { }
+                }
+            }
+        }
+        return false;
+    }
+
+    public static bool IsUserAccountSid(SecurityIdentifier? sid) =>
+        sid is not null &&
+        (sid.Value.StartsWith("S-1-5-21-", StringComparison.Ordinal) ||
+         sid.Value.StartsWith("S-1-12-1-", StringComparison.Ordinal));
+
+    public static async Task<LaunchResult> LaunchAsync(LaunchRequest request, CancellationToken cancellation)
+    {
+        request = Normalize(request);
+        using var self = Process.GetCurrentProcess();
+        using var identity = WindowsIdentity.GetCurrent();
+        bool canLaunchDirectly = identity.IsSystem || ((uint)self.SessionId == request.SessionId && !request.Elevated);
+        if (canLaunchDirectly)
+        {
+            var direct = LaunchDirectInSession(request, waitForDesktop: identity.IsSystem);
+            if (direct.Ok) return direct;
+            if (identity.IsSystem) return direct;
+        }
+
+        string exe = Environment.ProcessPath!;
+        if (EnvironmentService.IsAdministrator())
+            return await Task.Run(() => RunSystemTask(exe, request, cancellation), cancellation);
+        return await WorkerProcess.RunElevatedAsync<LaunchResult>(
+            exe, request.WorkerArguments("--launch-task-worker"), cancellation);
+    }
+
+    public static LaunchResult LaunchDirectInSession(LaunchRequest request, bool waitForDesktop = false)
+    {
+        request = Normalize(request);
+        TryEnablePrivilege("SeDebugPrivilege");
+        TryEnablePrivilege("SeAssignPrimaryTokenPrivilege");
+        TryEnablePrivilege("SeIncreaseQuotaPrivilege");
+        TryEnablePrivilege("SeTcbPrivilege");
+
+        using var self = Process.GetCurrentProcess();
+        if ((uint)self.SessionId == request.SessionId && !request.Elevated)
+        {
+            using var process = Process.Start(new ProcessStartInfo(request.Exe, request.Args)
+            {
+                WorkingDirectory = request.Cwd!,
+                UseShellExecute = false,
+                CreateNoWindow = request.NoWindow
+            }) ?? throw new InvalidOperationException("Process failed to start.");
+            return new(true, process.Id, "Process started.");
+        }
+
+        var deadline = waitForDesktop ? Stopwatch.StartNew() : null;
+        LaunchResult last = new(false, 0, "Could not obtain an interactive token for the target session.");
+        while (true)
+        {
+            if (WTSQueryUserToken(request.SessionId, out var userToken))
+            {
+                using (userToken)
+                {
+                    var result = StartWithToken(userToken, request);
+                    if (result.Ok) return result;
+                    var anchor = StartFromAnchor(request);
+                    if (anchor.Ok) return anchor;
+                    last = result;
+                }
+            }
+            else
+            {
+                int wtsError = Marshal.GetLastWin32Error();
+                userToken.Dispose();
+                var anchor = StartFromAnchor(request);
+                if (anchor.Ok) return anchor;
+                last = new(false, 0, $"{anchor.Message} (WTSQueryUserToken error {wtsError})");
+            }
+
+            if (deadline is null || deadline.Elapsed >= TimeSpan.FromSeconds(15))
+                return last;
+            Thread.Sleep(250);
+        }
+    }
+
+    private static LaunchRequest Normalize(LaunchRequest request)
+    {
+        if (request.SessionId is 0 or uint.MaxValue)
+            throw new ArgumentException("An interactive session ID is required.");
+        string exe = Path.GetFullPath(request.Exe);
+        string cwd = Path.GetFullPath(string.IsNullOrWhiteSpace(request.Cwd) ? Path.GetDirectoryName(exe)! : request.Cwd);
+        if (!File.Exists(exe)) throw new FileNotFoundException("Executable was not found.", exe);
+        if (!Directory.Exists(cwd)) throw new DirectoryNotFoundException(cwd);
+        return request with { Exe = exe, Cwd = cwd };
+    }
+
+    public static LaunchResult RunSystemTask(string currentExe, LaunchRequest request, CancellationToken cancellation)
+    {
+        request = Normalize(request);
+        using var identity = WindowsIdentity.GetCurrent();
+        if (!EnvironmentService.IsAdministrator() && !identity.IsSystem)
+            return new(false, 0, "Task registration requires administrator approval.");
+
+        string directory = Directory.CreateTempSubdirectory("apap-session-task-").FullName;
+        string resultFile = Path.Combine(directory, "result.json");
+        string name = "APAP-ChildSession-" + Guid.NewGuid().ToString("N");
+        dynamic? folder = null;
+        dynamic? running = null;
+        bool registered = false;
+        try
+        {
+            var serviceType = Type.GetTypeFromProgID("Schedule.Service", throwOnError: true)!;
+            dynamic service = Activator.CreateInstance(serviceType)!;
+            service.Connect();
+            folder = service.GetFolder("\\");
+            dynamic definition = service.NewTask(0);
+            definition.Principal.UserId = "SYSTEM";
+            definition.Principal.LogonType = 5; // TASK_LOGON_SERVICE_ACCOUNT
+            definition.Principal.RunLevel = 1;
+            definition.Settings.AllowDemandStart = true;
+            definition.Settings.DisallowStartIfOnBatteries = false;
+            definition.Settings.StopIfGoingOnBatteries = false;
+            definition.Settings.ExecutionTimeLimit = "PT45S";
+            dynamic action = definition.Actions.Create(0); // TASK_ACTION_EXEC
+            action.Path = currentExe;
+            action.Arguments = string.Join(" ", request.WorkerArguments("--launch-in-session")
+                .Append("--result").Append(resultFile).Select(WorkerProcess.Quote));
+            dynamic task = folder.RegisterTaskDefinition(name, definition, 2, "SYSTEM", null, 5, null);
+            registered = true;
+            cancellation.ThrowIfCancellationRequested();
+            running = task.Run(null);
+            var elapsed = Stopwatch.StartNew();
+            while (elapsed.Elapsed < TimeSpan.FromSeconds(40))
+            {
+                if (File.Exists(resultFile))
+                    return JsonSerializer.Deserialize<LaunchResult>(File.ReadAllText(resultFile), WorkerProcess.Json)
+                        ?? new(false, 0, "Launch worker returned no result.");
+                if (cancellation.WaitHandle.WaitOne(100)) cancellation.ThrowIfCancellationRequested();
+            }
+
+            return new(false, 0, "The SYSTEM launch task timed out.");
+        }
+        finally
+        {
+            try
+            {
+                if (!File.Exists(resultFile) && running is not null) running.Stop();
+            }
+            finally
+            {
+                try { if (registered) folder!.DeleteTask(name, 0); }
+                finally
+                {
+                    try { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+                    catch { /* Best-effort temp cleanup. */ }
+                }
+            }
+        }
+    }
+
+    private static LaunchResult StartFromAnchor(LaunchRequest request)
+    {
+        string user = QuerySessionString(request.SessionId, 5);
+        string domain = QuerySessionString(request.SessionId, 7);
+        if (user.Length == 0) return new(false, 0, "No signed-in user in the target session.");
+        SecurityIdentifier sid;
+        try { sid = (SecurityIdentifier)new NTAccount(domain.Length == 0 ? user : domain + "\\" + user).Translate(typeof(SecurityIdentifier)); }
+        catch (IdentityNotMappedException) { return new(false, 0, "Could not identify the target session user."); }
+
+        LaunchResult? lastError = null;
+        foreach (string name in InteractiveAnchors)
+        {
+            foreach (var process in Process.GetProcessesByName(name))
+            {
+                using (process)
+                {
+                    try
+                    {
+                        if ((uint)process.SessionId != request.SessionId) continue;
+                        using var handle = OpenProcess(0x1000, false, process.Id);
+                        if (handle.IsInvalid || !OpenProcessToken(handle, 0x000A, out var token)) continue;
+                        using (token)
+                        using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
+                            if (identity.User is { } anchorSid && sid.Equals(anchorSid))
+                            {
+                                var attempt = StartWithToken(token, request);
+                                if (attempt.Ok) return attempt;
+                                lastError = attempt;
+                            }
+                    }
+                    catch (InvalidOperationException) { /* The anchor may have exited. */ }
+                    catch (Win32Exception) { /* The anchor may be inaccessible. */ }
+                }
+            }
+        }
+        return lastError ?? new(false, 0, "Could not obtain an interactive token for the target session.");
+    }
+
+    private static string QuerySessionString(uint session, int field)
+    {
+        if (!WTSQuerySessionInformationW(IntPtr.Zero, session, field, out IntPtr value, out _)) return "";
+        try { return Marshal.PtrToStringUni(value) ?? ""; }
+        finally { WTSFreeMemory(value); }
+    }
+
+    private static LaunchResult StartWithToken(SafeAccessTokenHandle source, LaunchRequest request)
+    {
+        SafeAccessTokenHandle? linked = null;
+        try
+        {
+            var effective = source;
+            using var identity = new WindowsIdentity(source.DangerousGetHandle());
+            if (identity.IsSystem || !IsUserAccountSid(identity.User))
+                return new(false, 0, "The target token must belong to an interactive user.");
+            if (request.Elevated && !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+            {
+                if (!GetTokenInformation(source, 19, out IntPtr value, IntPtr.Size, out _))
+                    return new(false, 0, "The target user has no linked administrator token.");
+                linked = new SafeAccessTokenHandle(value);
+                using var elevated = new WindowsIdentity(value);
+                if (!new WindowsPrincipal(elevated).IsInRole(WindowsBuiltInRole.Administrator))
+                    return new(false, 0, "The target user has no linked administrator token.");
+                effective = linked;
+            }
+            if (!DuplicateTokenEx(effective, 0x02000000, IntPtr.Zero, 2, 1, out var primary))
+                return LastError("DuplicateTokenEx");
+            using (primary)
+            {
+                if (!CreateEnvironmentBlock(out IntPtr env, primary, false)) return LastError("CreateEnvironmentBlock");
+                try
+                {
+                    var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>(), Desktop = @"winsta0\default" };
+                    var command = new StringBuilder(WorkerProcess.Quote(request.Exe));
+                    if (request.Args.Length != 0) command.Append(' ').Append(request.Args);
+                    uint flags = 0x400u | (request.NoWindow ? 0x08000000u : 0u);
+                    if (!CreateProcessAsUserW(primary, request.Exe, command, IntPtr.Zero, IntPtr.Zero,
+                        false, flags, env, request.Cwd!, ref startup, out var info))
+                        return LastError("CreateProcessAsUserW");
+                    CloseHandle(info.Process);
+                    CloseHandle(info.Thread);
+                    return new(true, info.ProcessId, "Process started in child session.");
+                }
+                finally { DestroyEnvironmentBlock(env); }
+            }
+        }
+        finally { linked?.Dispose(); }
+    }
+
+    private static void TryEnablePrivilege(string privilegeName)
+    {
+        try
+        {
+            if (!OpenProcessTokenRaw(GetCurrentProcess(), 0x0028, out IntPtr token)) return;
+            try
+            {
+                if (!LookupPrivilegeValueW(null, privilegeName, out var luid)) return;
+                var state = new TokenPrivileges { PrivilegeCount = 1, Luid = luid, Attributes = 0x00000002 };
+                AdjustTokenPrivileges(token, false, ref state, 0, IntPtr.Zero, IntPtr.Zero);
+            }
+            finally { CloseHandle(token); }
+        }
+        catch { /* Best effort. */ }
+    }
+
+    private static LaunchResult LastError(string operation) =>
+        new(false, 0, $"{operation}: {new Win32Exception(Marshal.GetLastWin32Error()).Message}");
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StartupInfo
+    {
+        public int Size;
+        public string? Reserved, Desktop, Title;
+        public uint X, Y, XSize, YSize, XChars, YChars, Fill, Flags;
+        public ushort Show, ReservedBytes;
+        public IntPtr ReservedPointer, Stdin, Stdout, Stderr;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInfo
+    {
+        public IntPtr Process, Thread;
+        public int ProcessId, ThreadId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Luid
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TokenPrivileges
+    {
+        public uint PrivilegeCount;
+        public Luid Luid;
+        public uint Attributes;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+    [DllImport("advapi32.dll", EntryPoint = "OpenProcessToken", SetLastError = true)]
+    private static extern bool OpenProcessTokenRaw(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool LookupPrivilegeValueW(string? system, string name, out Luid luid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TokenPrivileges state,
+        uint length, IntPtr previous, IntPtr returnLength);
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSQueryUserToken(uint session, out SafeAccessTokenHandle token);
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern bool WTSQuerySessionInformationW(IntPtr server, uint session, int field, out IntPtr value, out uint bytes);
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(IntPtr buffer);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(SafeProcessHandle process, uint access, out SafeAccessTokenHandle token);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int field, out IntPtr value, int size, out int needed);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool DuplicateTokenEx(SafeAccessTokenHandle token, uint access, IntPtr attributes, int impersonation,
+        int type, out SafeAccessTokenHandle primary);
+    [DllImport("userenv.dll", SetLastError = true)]
+    private static extern bool CreateEnvironmentBlock(out IntPtr environment, SafeAccessTokenHandle token, bool inherit);
+    [DllImport("userenv.dll")]
+    private static extern bool DestroyEnvironmentBlock(IntPtr environment);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool CreateProcessAsUserW(SafeAccessTokenHandle token, string application, StringBuilder command,
+        IntPtr processAttributes, IntPtr threadAttributes, bool inherit, uint flags, IntPtr environment, string cwd,
+        ref StartupInfo startup, out ProcessInfo info);
+}

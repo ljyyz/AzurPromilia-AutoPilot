@@ -102,14 +102,15 @@ def detect_kibo_nameplates(
         return []
     tmpl_bgr, tmpl_mask = tmpl_pair
     fh, fw = frame.shape[:2]
+    max_y1 = int(round(fh * (2.0 / 3.0))) if fh >= 360 else fh
     if roi is not None and fw >= 640 and fh >= 360:
         x0 = max(0, int(round(fw * roi[0])))
         y0 = max(0, int(round(fh * roi[1])))
         x1 = min(fw, int(round(fw * roi[2])))
-        y1 = min(fh, int(round(fh * roi[3])))
+        y1 = min(max_y1, int(round(fh * roi[3])))
     else:
-        # 默认全屏时直接裁掉底部纯 HUD 死区（左下角 + 角色血条 + 右下技能栏），减小整帧计算开销
-        x0, y0, x1, y1 = 0, 0, fw, (int(round(fh * 0.88)) if fh >= 360 else fh)
+        # 屏蔽画面下半 1/3 区域（仅保留顶部 0%~66.7%），防止底部我方血条/技能栏红光误检为敌方血条
+        x0, y0, x1, y1 = 0, 0, fw, max_y1
     sub = frame[y0:y1, x0:x1]
     if sub.size == 0:
         return []
@@ -180,9 +181,9 @@ def _has_empty_hp_trough_right(sub: np.ndarray, bx: int, by: int, bw: int, bh: i
     r_ch = strip[:, :, 2].astype(np.int16)
     vmax = np.maximum(np.maximum(b_ch, g_ch), r_ch)
     vmin = np.minimum(np.minimum(b_ch, g_ch), r_ch)
-    # 血条空槽为深灰/暗黑低饱和水平条（V<=118 且 色彩极差<=35）
-    dark_col = ((vmax <= 118) & ((vmax - vmin) <= 35)).mean(axis=0) >= 0.65
-    # 统计从左端起的连续暗槽长度（允许 2px 容差）
+    # 血条空槽为深灰/暗黑低饱和水平条（V<=132 且 色彩极差<=40，兼容半透明/特效轻微遮挡）
+    dark_col = ((vmax <= 132) & ((vmax - vmin) <= 40)).mean(axis=0) >= 0.58
+    # 统计从左端起的连续暗槽长度（允许 3px 容差）
     run = 0
     gaps = 0
     for ok in dark_col:
@@ -191,15 +192,15 @@ def _has_empty_hp_trough_right(sub: np.ndarray, bx: int, by: int, bw: int, bh: i
             gaps = 0
         else:
             gaps += 1
-            if gaps > 2:
+            if gaps > 3:
                 break
-    if run < 32:
+    if run < 24:
         return 0
     # 槽体必须明显比正上方或正下方 3px 背景更暗（排除纯黑夜空/暗岩壁误判）
     trough_v = float(vmax[:, :run].mean())
     above_v = float(sub[max(0, ty0 - 4):max(1, ty0 - 1), tx0:tx0 + run].max(axis=2).mean()) if ty0 >= 4 else trough_v
     below_v = float(sub[min(sh - 1, ty1 + 1):min(sh, ty1 + 4), tx0:tx0 + run].max(axis=2).mean()) if ty1 + 4 <= sh else trough_v
-    if max(above_v - trough_v, below_v - trough_v) < 18.0:
+    if max(above_v - trough_v, below_v - trough_v) < 15.0:
         return 0
     return int(run)
 
@@ -244,10 +245,10 @@ def detect_enemy_hp_bars(
         trough_w = 0
         if bw < 24:
             # 残血最后一点点（8~23px）：必须右侧紧连真实暗灰空血条槽才认，彻底杜绝花草误报同时稳抓残血条
-            if bw < 8:
+            if bw < 5:
                 continue
             trough_w = _has_empty_hp_trough_right(sub, bx, by, bw, bh)
-            if trough_w < 32:
+            if trough_w < 24:
                 continue
         else:
             aspect = bw / max(1.0, float(bh))
@@ -261,8 +262,8 @@ def detect_enemy_hp_bars(
         top_g = float(sg[by:by + band_h, bx:bx + bw].mean())
         bot_g = float(sg[by + bh - band_h:by + bh, bx:bx + bw].mean())
         top_r = float(sr[by:by + band_h, bx:bx + bw].mean())
-        min_dg = 20.0 if trough_w >= 32 else 30.0
-        min_tr = 185.0 if trough_w >= 32 else 200.0
+        min_dg = 20.0 if trough_w >= 24 else 30.0
+        min_tr = 185.0 if trough_w >= 24 else 200.0
         if (top_g - bot_g) < min_dg or top_r < min_tr:
             continue
         # 2) 上下边缘锐度校验：血条内部红度显著高于正上方/正下方 2px 场景背景
@@ -272,7 +273,7 @@ def detect_enemy_hp_bars(
             edge_drops.append(bar_rg - float(rg_diff[by - 3:by - 1, bx:bx + bw].mean()))
         if by + bh + 3 <= sh:
             edge_drops.append(bar_rg - float(rg_diff[by + bh + 1:by + bh + 3, bx:bx + bw].mean()))
-        if edge_drops and max(edge_drops) < (20.0 if trough_w >= 32 else 26.0):
+        if edge_drops and max(edge_drops) < (20.0 if trough_w >= 24 else 26.0):
             continue
 
         fx = x0 + bx
@@ -396,6 +397,51 @@ def detect_hostile_red_nameplates(
     return hits
 
 
+_LOCKON_STAR_CACHE: tuple[np.ndarray, np.ndarray] | None = None
+
+
+def _load_lockon_star_template() -> tuple[np.ndarray, np.ndarray] | None:
+    global _LOCKON_STAR_CACHE
+    if _LOCKON_STAR_CACHE is not None:
+        return _LOCKON_STAR_CACHE
+    p = Path(__file__).resolve().parents[2] / 'assets' / 'map' / 'lockon_star_tpl.png'
+    if not p.is_file():
+        return None
+    img = cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
+    if img is None or img.ndim != 3 or img.shape[2] < 4:
+        return None
+    wh = np.min(img[:, :, :3], axis=2).astype(np.float32)
+    mask = img[:, :, 3] > 128
+    if not mask.any():
+        return None
+    _LOCKON_STAR_CACHE = (wh, mask)
+    return _LOCKON_STAR_CACHE
+
+
+def _match_lockon_star_tpl(sub: np.ndarray, cx: float, cy: float, bw: int, bh: int) -> float:
+    tpl = _load_lockon_star_template()
+    if tpl is None:
+        return 1.0
+    t_wh, t_mask = tpl
+    th, tw = t_wh.shape
+    sh, sw = sub.shape[:2]
+    half = max(10, int(round(max(bw, bh) * 0.68)))
+    x0, y0 = int(round(cx)) - half, int(round(cy)) - half
+    x1, y1 = int(round(cx)) + half + 1, int(round(cy)) + half + 1
+    if x0 < 0 or y0 < 0 or x1 > sw or y1 > sh:
+        return 0.0
+    patch = cv2.resize(sub[y0:y1, x0:x1], (tw, th), interpolation=cv2.INTER_AREA)
+    p_wh = np.min(patch, axis=2).astype(np.float32)
+    pw = p_wh[t_mask]
+    tw_v = t_wh[t_mask]
+    pw_m = pw - pw.mean()
+    tw_m = tw_v - tw_v.mean()
+    denom = float(np.linalg.norm(pw_m) * np.linalg.norm(tw_m))
+    if denom < 1e-5:
+        return 0.0
+    return float(np.dot(pw_m, tw_m) / denom)
+
+
 def detect_lockon_star(
     frame: np.ndarray,
     *,
@@ -442,34 +488,39 @@ def detect_lockon_star(
         if not (0.65 <= aspect <= 1.55):
             continue
         fill = area / max(1.0, float(bw * bh))
-        if not (0.04 <= fill <= 0.55):
+        if not (0.04 <= fill <= 0.48):
             continue
         cx, cy = float(cen[i][0]), float(cen[i][1])
+        tpl_score = _match_lockon_star_tpl(sub, cx, cy, bw, bh)
+        if tpl_score < 0.62:
+            continue
         rx0, ry0 = max(0, int(cx - 30)), max(0, int(cy - 30))
         rx1, ry1 = min(sw, int(cx + 30)), min(sh, int(cy + 30))
         patch_rg = red_glow[ry0:ry1, rx0:rx1]
         rg_cnt = int(np.count_nonzero(patch_rg))
-        if rg_cnt < 75:
+        # 实机近/远距稳态星周围红晕可达 45~120px；若形状高度匹配实机模板(>=0.68)，放宽红晕门槛
+        min_rg = 45 if tpl_score >= 0.68 else 75
+        if rg_cnt < min_rg:
             continue
         h_mid, w_mid = patch_rg.shape[0] // 2, patch_rg.shape[1] // 2
-        quads = int(np.count_nonzero(patch_rg[:h_mid, :w_mid]) >= 8) \
-            + int(np.count_nonzero(patch_rg[:h_mid, w_mid:]) >= 8) \
-            + int(np.count_nonzero(patch_rg[h_mid:, :w_mid]) >= 8) \
-            + int(np.count_nonzero(patch_rg[h_mid:, w_mid:]) >= 8)
+        quads = int(np.count_nonzero(patch_rg[:h_mid, :w_mid]) >= 6) \
+            + int(np.count_nonzero(patch_rg[:h_mid, w_mid:]) >= 6) \
+            + int(np.count_nonzero(patch_rg[h_mid:, :w_mid]) >= 6) \
+            + int(np.count_nonzero(patch_rg[h_mid:, w_mid:]) >= 6)
         if quads < 4:
             continue
-        # 径向光晕衰减校验：真实锁定米字星为局部紧凑红晕，外环迅速衰减；过滤全屏红白大招特效
+        # 径向光晕衰减校验：过滤全屏红白大招特效；若形状高度匹配实机星标模板(>=0.68)，允许在奇波红圈预警内继续保真锁定
         ox0, oy0 = max(0, int(cx - 46)), max(0, int(cy - 46))
         ox1, oy1 = min(sw, int(cx + 46)), min(sh, int(cy + 46))
         outer_area = max(1, (ox1 - ox0) * (oy1 - oy0) - patch_rg.size)
-        if outer_area >= 400:
+        if outer_area >= 400 and tpl_score < 0.68:
             outer_cnt = max(0, int(np.count_nonzero(red_glow[oy0:oy1, ox0:ox1])) - rg_cnt)
             inner_ratio = rg_cnt / max(1.0, float(patch_rg.size))
             outer_ratio = outer_cnt / float(outer_area)
             if outer_ratio > 0.30 and inner_ratio < outer_ratio * 1.45:
                 continue
         # 排除残血最后一点点血条被误判为米字星：若右侧紧连暗灰空血条槽，则它是残血血条而非锁定星
-        if bh <= 26 and _has_empty_hp_trough_right(sub, bx, by, bw, min(bh, 14)) >= 32:
+        if bh <= 26 and _has_empty_hp_trough_right(sub, bx, by, bw, min(bh, 14)) >= 24:
             continue
         fx = x0 + bx
         fy = y0 + by
@@ -845,6 +896,96 @@ def detect_f_break_prompt(frame: np.ndarray) -> tuple[bool, float, tuple[int, in
     if mx_e >= 0.36:
         return True, float(mx_e), (rx0 + int(loc_e[0]), ry0 + int(loc_e[1]), tw, th)
     return False, float(max(mx_b, mx_e)), None
+
+
+def detect_red_dodge_ring(
+    frame: np.ndarray,
+    *,
+    center_xy: tuple[float, float] | None = None,
+) -> tuple[bool, float, int]:
+    """检测战斗中奇波释放技能前的强红光大光环（<0.4ms）：返回 (是否命中大红环, 归一化外环半径, 红像素数)。"""
+    if frame is None or not isinstance(frame, np.ndarray) or frame.ndim != 3:
+        return False, 0.0, 0
+    fh, fw = frame.shape[:2]
+    # 2x 下采样加速，同时覆盖中心战斗区（若传入小图裁剪则全图检查）
+    if fw >= 640 and fh >= 360:
+        x0, y0 = int(round(fw * 0.16)), int(round(fh * 0.14))
+        x1, y1 = int(round(fw * 0.84)), int(round(fh * 0.84))
+        roi = frame[y0:y1:2, x0:x1:2]
+        scale_div = 2.0
+    else:
+        x0, y0 = 0, 0
+        roi = frame
+        scale_div = 1.0
+    if roi.size == 0:
+        return False, 0.0, 0
+    b = roi[:, :, 0].astype(np.int16)
+    g = roi[:, :, 1].astype(np.int16)
+    r = roi[:, :, 2].astype(np.int16)
+    mask = (r >= 175) & ((r - b) >= 65) & ((r - g) >= 55)
+    cnt = int(np.count_nonzero(mask))
+    # 1080p 缩放基准下至少约 8000 全分辨率红像素（下采样后 >= 2000 px）
+    min_cnt = int(round(2000.0 * (fh / 1080.0) ** 2)) if scale_div > 1.0 else max(800, int(roi.shape[0] * roi.shape[1] * 0.06))
+    if cnt < min_cnt:
+        return False, 0.0, cnt
+    ys, xs = np.where(mask)
+    if center_xy is not None and scale_div > 1.0:
+        cx = (float(center_xy[0]) - x0) / scale_div
+        cy = (float(center_xy[1]) - y0) / scale_div
+    else:
+        cx = float(xs.mean())
+        cy = float(ys.mean())
+    dists = np.hypot(xs.astype(np.float32) - cx, ys.astype(np.float32) - cy) * scale_div
+    r_p80 = float(np.percentile(dists, 80)) / float(max(1, fh))
+    return True, r_p80, int(cnt * (scale_div * scale_div))
+
+
+class RedRingDodgeTracker:
+    """时序追踪红环半径收缩：连续帧出现红环且半径明显向内收敛（或已收缩至触发区）时触发闪避。"""
+
+    def __init__(self, *, cooldown_s: float = 2.2):
+        self.cooldown_s = float(cooldown_s)
+        self._last_seen_t: float = 0.0
+        self._peak_r: float = 0.0
+        self._prev_r: float = 0.0
+        self._shrink_streak: int = 0
+        self._last_dodge_t: float = 0.0
+
+    def reset(self) -> None:
+        self._last_seen_t = 0.0
+        self._peak_r = 0.0
+        self._prev_r = 0.0
+        self._shrink_streak = 0
+
+    def update(self, now_t: float, frame: np.ndarray, *, center_xy: tuple[float, float] | None = None) -> bool:
+        hit, r_norm, _ = detect_red_dodge_ring(frame, center_xy=center_xy)
+        if not hit:
+            if (now_t - self._last_seen_t) > 0.65:
+                self.reset()
+            return False
+        if (now_t - self._last_seen_t) > 1.2:
+            self._peak_r = r_norm
+            self._prev_r = r_norm
+            self._shrink_streak = 0
+            self._last_seen_t = now_t
+            return False
+        self._last_seen_t = now_t
+        if r_norm > self._peak_r:
+            self._peak_r = r_norm
+        if r_norm <= self._prev_r - 0.008:
+            self._shrink_streak += 1
+        elif r_norm > self._prev_r + 0.015:
+            self._shrink_streak = 0
+        self._prev_r = r_norm
+        shrunk_total = self._peak_r - r_norm
+        if (now_t - self._last_dodge_t) >= self.cooldown_s and (
+            (self._shrink_streak >= 2 and shrunk_total >= 0.015)
+            or (shrunk_total >= 0.035 and r_norm <= 0.16)
+        ):
+            self._last_dodge_t = now_t
+            self.reset()
+            return True
+        return False
 
 
 def publish_combat_ui_overlay(

@@ -63,3 +63,9 @@ assets/map/bigmap_arrow_south.png
 assets/map/bigmap_arrow_south_mask.png
 assets/map/egg_icon_rgba.png
 assets/map/special_kibo_core8_source.png
+
+# External optional navmesh / collider packs (never commit game-derived mesh assets)
+assets/map/nav_exp/*.apnav
+assets/map/nav_exp/nav_mesh_*.npz
+assets/map/nav_exp/colliders_*.npz
+assets/map/nav_exp/colliders_*_names.json

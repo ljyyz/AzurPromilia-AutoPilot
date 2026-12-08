@@ -118,7 +118,8 @@ def scale_1080p_to_client(hwnd, x, y) -> tuple[int, int]:
     if not hwnd:
         return ix, iy
     try:
-        left, top, right, bottom = win32gui.GetClientRect(hwnd)
+        with physical_dpi_context():
+            left, top, right, bottom = win32gui.GetClientRect(hwnd)
         cw, ch = right - left, bottom - top
         if (cw, ch) == (1920, 1080) or cw <= 0 or ch <= 0:
             return ix, iy

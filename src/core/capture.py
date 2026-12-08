@@ -224,8 +224,10 @@ class ScreenCapture:
         save_dc = None
         save_bitmap = None
         try:
-            # 获取客户区坐标
-            left, top, right, bottom = win32gui.GetClientRect(hwnd)
+            # 获取客户区物理像素坐标（避免高 DPI 下宽高为逻辑像素而起点为物理像素导致边框偏移错算）
+            from src.interaction.mouse import physical_dpi_context
+            with physical_dpi_context():
+                left, top, right, bottom = win32gui.GetClientRect(hwnd)
             width = right - left
             height = bottom - top
             if width <= 0 or height <= 0:

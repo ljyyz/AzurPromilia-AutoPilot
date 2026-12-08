@@ -34,7 +34,8 @@ from src.map.daily_patrol import SCAN_RADIUS_METERS, kibo_day, map_identity, loa
 from src.map.patrol_drafts import generate_drafts, landmark_tp_names
 from src.map.patrol_routes import (_LOCK, list_routes, save_route, set_active_route,
                                    baseline_path, delete_route, reset_route,
-                                   reset_default_routes, DEFAULT_ROUTE_IDS, is_recorded_path, validate_route)
+                                   reset_default_routes, DEFAULT_ROUTE_IDS, is_recorded_path, validate_route,
+                                   set_routes_folder, manage_route_folder)
 
 ROOT = Path(__file__).resolve().parents[1]
 _LIVE_UNSET = object()
@@ -3190,4 +3191,15 @@ class ViewerData:
         if not isinstance(route_id, str):
             raise ValueError('route_id 必须是字符串')
         delete_route(self.maps[mid], route_id, path=self.route_store)
+        return list_routes(self.maps[mid], self.route_store)
+
+    def set_routes_folder(self, mid, route_ids, folder):
+        set_routes_folder(self.maps[mid], route_ids, folder, path=self.route_store)
+        return list_routes(self.maps[mid], self.route_store)
+
+    def manage_route_folder(self, mid, action, name, new_name=None, *, delete_routes=False):
+        manage_route_folder(
+            self.maps[mid], action, name, new_name,
+            delete_routes=bool(delete_routes), path=self.route_store,
+        )
         return list_routes(self.maps[mid], self.route_store)
