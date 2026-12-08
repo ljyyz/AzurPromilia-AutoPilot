@@ -271,6 +271,32 @@ def _ensure_dismounted(task, flight, frame) -> None:
         pass
 
 
+def _accept_arrow_heading(
+    raw_hdg: float,
+    prev_hdg: float,
+    *,
+    has_history: bool,
+    pending_hdg: float | None,
+    in_turn_window: bool = False,
+    jump_thresh_deg: float = 55.0,
+) -> tuple[bool, float, float | None]:
+    """小地图箭头单帧跳变过滤：
+    非大转向期间若单帧角度相对上一可信朝向突变超过 jump_thresh_deg，先暂存为待复核角并保留旧朝向；
+    仅当下一帧连续落在待复核角 30° 内才采纳，否则直接丢弃该单帧误读（正常行进 0 延迟）。
+    """
+    ang = float(raw_hdg) % 360.0
+    if (not has_history) or in_turn_window:
+        return True, ang, None
+    jump = abs(((ang - float(prev_hdg) + 180.0) % 360.0) - 180.0)
+    if jump <= jump_thresh_deg:
+        return True, ang, None
+    if pending_hdg is not None:
+        confirm_diff = abs(((ang - float(pending_hdg) + 180.0) % 360.0) - 180.0)
+        if confirm_diff <= 30.0:
+            return True, ang, None
+    return False, float(prev_hdg), ang
+
+
 def _turn_toward_bearing(
     task,
     cur_heading_deg: float,
@@ -805,8 +831,21 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             try:
                 ch = heading_reader.read(frame, source="minimap_arrow")
                 if ch is not None and ch.heading is not None and math.isfinite(float(ch.heading)):
-                    cur_heading = float(ch.heading) % 360.0
-                    got_arrow_hdg = True
+                    has_hist = bool(getattr(_update_pose, "_has_arrow_hist", False))
+                    pend_hdg = getattr(_update_pose, "_pending_arrow_hdg", None)
+                    in_turn_win = now < getattr(_update_pose, "_expected_turn_until", 0.0)
+                    accepted_h, next_h, next_pend = _accept_arrow_heading(
+                        float(ch.heading),
+                        cur_heading,
+                        has_history=has_hist,
+                        pending_hdg=pend_hdg,
+                        in_turn_window=in_turn_win,
+                    )
+                    setattr(_update_pose, "_pending_arrow_hdg", next_pend)
+                    if accepted_h:
+                        cur_heading = next_h
+                        setattr(_update_pose, "_has_arrow_hist", True)
+                        got_arrow_hdg = True
             except Exception:
                 pass
         if localizer is not None:
@@ -1522,6 +1561,8 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     for _t_i in range(6):
                         cur_heading = _turn_toward_bearing(task, cur_heading, bearing, px_per_deg=px_per_deg, deadband_deg=2.0)
                         setattr(_update_pose, "_turn_lock_until", time.perf_counter() + 0.35)
+                        setattr(_update_pose, "_expected_turn_until", time.perf_counter() + 0.55)
+                        setattr(_update_pose, "_pending_arrow_hdg", None)
                         time.sleep(0.025)
                         if abs(((bearing - cur_heading + 180.0) % 360.0) - 180.0) <= 18.0:
                             break
@@ -1552,7 +1593,7 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
         finally:
             _stop_walking()
 
-    def _farm_inside_zone(st: dict[str, Any]) -> str:
+    def _farm_inside_zone(st: dict[str, Any], *, return_to_center: bool = True) -> str:
         """电子围栏内严格闭环状态机：
         1. 仅在「中键锁定米字星」或「红血条进战」时开打（绝不对误报蓝环乱放技能）；
         2. 锁定后按 W 靠近（血条总宽 >= 130px 或箭头快转停步）-> 打轴（目标消失立刻中断停手）；
@@ -2380,6 +2421,8 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     for _turn_step in range(3):
                         cur_heading = _turn_toward_bearing(task, cur_heading, bearing_g, px_per_deg=px_per_deg, deadband_deg=2.0)
                         setattr(_update_pose, "_turn_lock_until", time.perf_counter() + 0.35)
+                        setattr(_update_pose, "_expected_turn_until", time.perf_counter() + 0.55)
+                        setattr(_update_pose, "_pending_arrow_hdg", None)
                         time.sleep(0.02)
                         if abs(((bearing_g - cur_heading + 180.0) % 360.0) - 180.0) <= 35.0:
                             break
@@ -2398,8 +2441,11 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             _stop_walking()
             _ensure_unlocked()
 
-        # 一圈绕完或驻留时间到：先回到当前据点中心，再前往下一个点
+        # 一圈绕完或驻留时间到：若后续仍有据点/下一轮则先回中心；末站收尾直接结束不再折返
         if _alive() and time.perf_counter() < deadline:
+            if not return_to_center:
+                task.log_info(f"据点「{st['name']}」已清完（{clean_pts_done}/{len(ring_pts)}），末站收尾直接结束不回中心")
+                return "done"
             _set_farm_state(f"{st['name']} · 清圈回中心")
             if clean_pts_done >= len(ring_pts):
                 task.log_info(f"据点「{st['name']}」50% 环线已完整绕清（{clean_pts_done}/{len(ring_pts)}），返回据点中心后前往下一点")
@@ -2419,7 +2465,7 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
         while _alive() and rounds_done < max_rounds and time.perf_counter() < deadline:
             _publish_zone_cds()
             ready_zones = [s for s in stations if s["is_zone"] and _zone_cd_remaining(s) <= 0.0]
-            for st in stations:
+            for st_idx, st in enumerate(stations):
                 if not _alive() or time.perf_counter() >= deadline:
                     break
                 if st["is_zone"]:
@@ -2434,7 +2480,8 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     shiny_stopped = True
                     break
                 if st["is_zone"]:
-                    res_z = _farm_inside_zone(st)
+                    is_final_station = (st_idx == len(stations) - 1) and (loop_mode == "once" or (rounds_done + 1) >= max_rounds)
+                    res_z = _farm_inside_zone(st, return_to_center=not is_final_station)
                     if res_z == "shiny_stop":
                         shiny_stopped = True
                         break
