@@ -17,7 +17,6 @@ import {
   useChildSessionStatus,
   useMaps,
   useManualObservation,
-  useMacroPlan,
   useObservations,
   useOfficialPoints,
   useRoutes,
@@ -45,7 +44,6 @@ import {
   routeLegs,
   nearestRouteSegment,
   tpDiagnostics,
-  motionDiagnostics,
 } from './data'
 import { fitWorldToHeight, mapController } from './controller'
 import { makeWorldCrs, toLatLng, worldBounds } from './crs'
@@ -526,7 +524,6 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       'eggs',
       'weakSignals',
       'eggCatalog',
-      'macroPlan',
       'officialEggs',
       'visitedEggs',
       'colTrees',
@@ -866,47 +863,6 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     }
     return () => { cancelled = true }
   }, [officialPoints.data, layers, colors, officialLayerKeys, hiddenCollectibles, collectibleIcons, geometry.units_per_meter, trajectory, viewer.data?.trajectory, viewer.data?.visited, viewer.data?.persistent_scan_trail, viewer.data?.coverage?.radius_units, viewer.data?.report_coverage?.radius_units, manualObservation.scanTrail, persistentCoverage])
-  const macroPlanVisible = layers.macroPlan === true
-  const macroPlan = useMacroPlan(geometry.id, macroPlanVisible)
-  useEffect(() => {
-    const group = groups.current.macroPlan
-    if (!group) return
-    group.clearLayers()
-    if (!macroPlanVisible || !macroPlan.data?.routes?.length) return
-    const palette = ['#38bdf8', '#fbbf24', '#34d399', '#f472b6', '#a78bfa', '#fb923c', '#2dd4bf', '#f87171', '#a3e635', '#60a5fa']
-    macroPlan.data.routes.forEach((route, idx) => {
-      const color = palette[idx % palette.length]
-      const pts: L.LatLngExpression[] = [
-        toLatLng(route.tp_landing_xy[0], route.tp_landing_xy[1]),
-        ...route.waypoints.map((w) => toLatLng(w.x, w.y)),
-      ]
-      const warn = route.distance_m > 500 ? ' ⚠长段' : route.is_highland ? ' ⛰高地' : ''
-      const elev =
-        typeof route.climb_m === 'number' && typeof route.drop_m === 'number'
-          ? ` · +${Math.round(route.climb_m)}/-${Math.round(route.drop_m)}m`
-          : ''
-      const label = `[${route.id}] ${route.name} · ${route.distance_m}m${elev} (~${route.est_seconds}s) · ${route.kibos_covered}奇波/${route.eggs_covered}蛋${warn}`
-      L.polyline(pts, {
-        color,
-        weight: 2.6,
-        opacity: 0.88,
-        dashArray: route.distance_m > 500 ? '8 6' : '6 4',
-      })
-        .bindTooltip(tooltip(label), { sticky: true, opacity: 0.95 })
-        .addTo(group)
-      route.waypoints.forEach((w, wi) => {
-        L.circleMarker(toLatLng(w.x, w.y), {
-          radius: wi === route.waypoints.length - 1 ? 4.8 : 3.6,
-          color: '#0f172a',
-          weight: 1.2,
-          fillColor: color,
-          fillOpacity: 0.95,
-        })
-          .bindTooltip(tooltip(`${label} · 点${wi + 1}/${route.waypoints.length}`), { direction: 'top', opacity: 0.95 })
-          .addTo(group)
-      })
-    })
-  }, [macroPlan.data, macroPlanVisible])
 
   // 巢穴目录仍可在发现面板查看；地图只画实际检测到且允许定位的蛋。
   const portraitSelections = useUi((state) => state.portraitSpecies[geometry.id])
@@ -1353,12 +1309,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     // 历史不叠加当前TP缓存；只从相应报告绘制已接受的实测残差。
     if (!historic && !recording)
       for (const profile of tpDiagnostics(viewer.data?.tp_profiles, geometry)) {
-        const label = document.createElement('span')
-        label.className = 'grid size-6 place-items-center rounded-full border-2 border-white bg-background text-white'
-        const arrow = document.createElement('span')
-        arrow.textContent = profile.heading === null ? '?' : '▲'
-        if (profile.heading !== null) arrow.style.transform = `rotate(${headingRotation(profile.heading)}deg)`
-        label.append(arrow)
+        const beaconHtml = makeLandingBeaconHtml(profile.heading)
         const details = {
           来源: `${profile.source}；不是当前会话的新定位证据`,
           目录坐标: `${profile.catalog.x}, ${profile.catalog.y}`,
@@ -1377,59 +1328,18 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
           源档一致性: profile.sourceConsistent ? '重复观测一致，非永久保证' : '未确认固定',
         }
         L.marker(toLatLng(profile.point.x, profile.point.y), {
-          icon: L.divIcon({ html: label, className: '', iconSize: [24, 24], iconAnchor: [12, 12] }),
+          icon: L.divIcon({ html: beaconHtml, className: '', iconSize: [44, 44], iconAnchor: [22, 22] }),
         })
-          .bindTooltip(tooltip('TP缓存实测落点（非当前证据），点击看会话/质量'))
+          .bindTooltip(tooltip(profile.heading !== null ? `TP 实际落点 · 朝向 ${Math.round(profile.heading)}°（点击看详情）` : 'TP 实际落点（点击看详情）'))
           .on('click', (event: L.LeafletMouseEvent) =>
             openPointPopup({
               id: profile.id,
               mapId: geometry.id,
-              name: 'TP缓存最近实测',
+              name: 'TP 实际落点',
               kind: 'tp-observation',
               ...profile.point,
               source: `${profile.source}（历史观测，不是当前定位）`,
               details,
-            }, geometry.units_per_meter || 3.2768, markerIconHeight(event.target)),
-          )
-          .addTo(g.diagnostics)
-      }
-    if (!editing && !recording && (historic || !active))
-      for (const error of motionDiagnostics(viewer.data?.estimation_errors, geometry.id)) {
-        L.polyline([toLatLng(error.predicted.x, error.predicted.y), toLatLng(error.measured.x, error.measured.y)], {
-          color: '#ff91ce',
-          weight: 1.5,
-          dashArray: '3 5',
-          interactive: false,
-        }).addTo(g.diagnostics)
-        L.circleMarker(toLatLng(error.predicted.x, error.predicted.y), {
-          radius: 3,
-          color: '#ff5964',
-          weight: 1,
-          fillOpacity: 0.3,
-        })
-          .bindTooltip(tooltip('报告估计位置，非实测'))
-          .addTo(g.diagnostics)
-        L.circleMarker(toLatLng(error.measured.x, error.measured.y), {
-          radius: 5,
-          color: '#4bd2ac',
-          weight: 2,
-          fillOpacity: 0.2,
-        })
-          .bindTooltip(tooltip(`报告实测端点 · 残差${error.distance.toFixed(1)}世界单位`))
-          .on('click', (event: L.LeafletMouseEvent) =>
-            openPointPopup({
-              id: error.id,
-              mapId: geometry.id,
-              name: '估计与实测残差',
-              kind: 'motion-error',
-              ...error.measured,
-              source: '选定报告中已接受的独立端点；非当前定位',
-              details: {
-                估计坐标: `${error.predicted.x}, ${error.predicted.y}`,
-                残差X: error.dx,
-                残差Y: error.dy,
-                '残差距离（世界单位）': error.distance,
-              },
             }, geometry.units_per_meter || 3.2768, markerIconHeight(event.target)),
           )
           .addTo(g.diagnostics)

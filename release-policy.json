@@ -1990,8 +1990,8 @@
       "path": "frontend/src/features/map/MapLegend.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "831c6d144e0cfaf872d6345ce1da77b04941f52eedbf0a0ff588ae833e969fab",
-      "size": 6412
+      "sha256": "6bf5ce216fa1aa34e54b4f6f9e3b1dcd225d30bfd0c959949621c05884638243",
+      "size": 5501
     },
     {
       "path": "frontend/src/features/map/MapManager.tsx",
@@ -2018,8 +2018,8 @@
       "path": "frontend/src/features/map/MapView.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "d6afce305e8e2635eacbda80980ebaf0bc89f04e67c828719cd047329ce65873",
-      "size": 113179
+      "sha256": "8b8b64f75934d1ae8dacc654b23fd586e81e695c4afa57fd5e945473a7ed7c34",
+      "size": 118288
     },
     {
       "path": "frontend/src/features/map/NameLabelLayer.ts",
@@ -2368,8 +2368,8 @@
       "path": "frontend/src/lib/layer-profiles.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "3d0ae8ba379b7427a0284907000582ddf509f7658b8aee48d58b4bd8a26975c6",
-      "size": 3494
+      "sha256": "76981cf580186356b597fd511f173ae2558f626f091386bd6829a40de9c85b7a",
+      "size": 4928
     },
     {
       "path": "frontend/src/lib/live-state.ts",
@@ -2837,8 +2837,8 @@
       "path": "skibo/server/api.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "82c4333855ab950c8f5528de3019d707294a610ccad1d02d03516eca076fafe4",
-      "size": 154185
+      "sha256": "d51a6b77ef83255e9b2eac21fedfb5d5895577d54c82c99131ff40153950ed16",
+      "size": 154085
     },
     {
       "path": "skibo/server/app.py",

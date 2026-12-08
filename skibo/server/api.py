@@ -59,19 +59,19 @@ CATEGORIES = [
 
 # 图层定义（与 reviewer/helpers.py 的 LAYERS 对齐）
 LAYERS = [
-    ('diagnostics', 'TP 缓存 / 定位误差', '#ffffff', False, 'solid'),
+    ('diagnostics', 'TP 实际落点', '#ffffff', False, 'solid'),
     ('bounds', '地图边界 / 禁区', '#f59e0b', True, 'solid'),
     ('target', '当前 / 记录目标', '#ffe6a0', True, 'solid'),
-    ('coverage',    '航线覆盖 · 两侧各 45m',                     '#2ee6ff', True,  'solid'),
-    ('estimated',   '实际航线 · 运行轨迹',                       '#ff5964', True,  'solid'),
+    ('coverage',    '计划覆盖 · 两侧各 45m',                     '#2ee6ff', True,  'solid'),
+    ('estimated',   '实际线路 · 运行轨迹',                       '#ff5964', True,  'solid'),
     ('trajectoryRaw', '原始散点对照 · 不去齿',                   '#c084fc', False, 'solid'),
     ('estCoverage', '实际覆盖 · 实际扫掠带',                     '#ff5964', True,  'solid'),
-    ('otherRoutes', '其他航线覆盖 · 每条一色半透明带（默认关）', '#c99bff', False, 'rainbow'),
+    ('otherRoutes', '其他线路覆盖 · 每条一色半透明带（默认关）', '#c99bff', False, 'rainbow'),
     ('visited',     '今日已访问奇波 · 实际覆盖扫过（04:00 刷新）', '#22c55e', True,  'solid'),
     ('spawns',      '待访问奇波 · 奇波栖息地刷新点',               '#00edff', True,  'solid'),
     ('names',       '奇波名称',                                  '#00edff', False, 'solid'),
     ('tp',          '传送点 / Boss',                             '#78c8ff', True,  'solid'),
-    ('planned',     '规划航线',                                  '#63b6ff', True,  'solid'),
+    ('planned',     '计划线路',                                  '#63b6ff', True,  'solid'),
     ('sightings',   '特殊奇波发现 · 实时识别',                   '#ff91ce', True,  'rainbow'),
     ('eggs',        '奇波蛋发现 · 实时识别',                     '#f5e6b8', True,  'solid'),
 ]
@@ -81,7 +81,6 @@ DESKTOP_LAYERS = [
     ('origin', '世界原点 · 底图中心(0,0)', '#e2e8f0', True, 'solid'),
     *LAYERS,
     ('weakSignals', '候选弱信号 · 低置信度小点（默认关）', '#a1a1aa', False, 'solid'),
-    ('macroPlan', '录制参考线（奇波与蛋短段）', '#38bdf8', False, 'rainbow'),
     ('officialEggs', '待访问奇波蛋 · 已知蛋点位与蛋巢',            '#fbbf24', False, 'solid'),
     ('visitedEggs',  '今日已访问奇波蛋 · 实际覆盖扫过（04:00 刷新）', '#a3e635', False, 'solid'),
     ('colBerry', '浆果', '#fb7185', False, 'solid'),
