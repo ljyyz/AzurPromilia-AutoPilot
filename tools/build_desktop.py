@@ -30,7 +30,7 @@ REQUIRED_INPUTS = (
     'special_kibo_outputs/patrol_routes_baseline.json',
     'frontend/dist/index.html', 'skibo/desktop.py', 'skibo/desktop_network.py',
     'skibo/desktop_clr.py', 'skibo/desktop_chrome.py', 'skibo/desktop_close.py',
-    'skibo/runtime_identity.py', 'skibo/engine.py', 'skibo/live_setup.py',
+    'skibo/runtime_identity.py', 'skibo/runtime_requirements.py', 'skibo/engine.py', 'skibo/live_setup.py',
     'skibo/hud_host.py', 'skibo/hud_model.py', 'skibo/hud_render.py',
     'skibo/hud_surface.py', 'skibo/patrol_hud.py',
     'skibo/server/app.py', 'skibo/server/api.py', 'skibo/server/contract.py',
@@ -320,7 +320,10 @@ for d in metadata.distributions():
         + ('已包含OCR模型及通用资源，首次启动按清单部署到数据目录，不覆盖不同版本的已有文件。\n' if ocr_included
            else 'OCR模型需由用户在 local-ocr 或 --ocr-model-dir 指定目录提供。\n')
         + '底图可在软件内下载，或放入数据目录 assets/map；可用 --data-root 指向独立数据目录。\n'
-        '三个原生宿主自带 .NET 8 运行时，无需额外安装 .NET；桌面界面需要 WebView2 Runtime。\n'
+        '.NET 8 Desktop Runtime x64 为可选增强：后台子会话必须安装，未安装时普通功能使用备用桌面与Python截图。\n'
+        '桌面需要 WebView2 Runtime，不能用已安装的Edge浏览器代替检测。\n'
+        '缺少环境时会显示下载安装提示；也可在“设置 → 运行资源”查看状态、打开官方安装包并重新检测。\n'
+        'Windows自带的.NET Framework 4.x不能替代.NET 8；无需安装SDK，安装器由用户自行运行。\n'
         '请完整解压到普通用户目录；若提示低完整性限制，请重新解压到“下载”等普通目录，不修改系统安全策略。\n'
         '本包为待实机验证的发行候选，构建不代表许可批准；第三方与素材说明见 docs 和 LICENSES。\n', encoding='utf-8')
     shutil.copyfile(stage / 'release-policy.json', bundle / '_internal/release-policy.json')

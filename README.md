@@ -29,7 +29,7 @@ _飞遍星原，记录每一次特别的发现。_
 
 ## 🚀 快速开始（推荐：解压即用）
 
-> **运行要求**：Windows 10 / 11、游戏分辨率 **`1920×1080`**、游戏内 **小地图锁定模式** 为 **锁定方向**，并安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Win11 通常自带）。
+> **运行要求**：Windows 10 / 11、游戏分辨率 **`1920×1080`**、游戏内 **小地图锁定模式** 为 **锁定方向**，并具备 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Win11 自带，仍会检测）。[.NET 8 Desktop Runtime x64](https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe) 为可选增强环境：后台子会话必须安装，独立桌面与原生截图加速在安装后启用；未安装时，常规前台功能使用备用桌面与 Python 截图。Windows 自带的 .NET Framework 4.x 用于备用桌面，不能替代 .NET 8。缺少当前功能所需环境时会提示，也可在「设置 → 运行资源」打开官方安装包自行安装后重新检测或重启；无需安装 SDK。
 
 1. 前往 [**Releases**](https://github.com/xeKapw/AzurPromilia-AutoPilot/releases/latest) 下载最新的压缩包（如 `AzurPromilia-AutoPilot-v0.2.6-85.zip`），解压到不含特殊字符的独立目录。
 2. 双击目录中唯一的 **`APAP-实机.exe`**（需要管理员权限以便向游戏窗口发送控制输入）启动软件。

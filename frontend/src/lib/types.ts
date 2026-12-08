@@ -742,6 +742,18 @@ export interface ResourceSetupStatus {
   sources?: { id: string; label: string; url: string; note: string }[]
   default_source?: string
   active_source?: string
+  /** 旧后端可能不返回 Windows 运行环境检测结果。 */
+  runtime_dependencies?: {
+    id: 'dotnet_desktop8' | 'webview2' | 'net_framework'
+    name: string
+    available: boolean
+    version: string | null
+    description: string
+    download_url: string
+    docs_url: string
+    required: boolean
+    windows_default: string
+  }[]
   packages: {
     id: string
     label: string

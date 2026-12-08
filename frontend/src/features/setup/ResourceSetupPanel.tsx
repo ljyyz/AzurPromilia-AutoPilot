@@ -8,6 +8,13 @@ import { useAppRestart, useHealth, useResourceSetup, useResourceSetupStart, useR
 const sourceLink = (value: string) => {
   try { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password ? url.href : null } catch { return null }
 }
+const runtimeHosts = new Set(['aka.ms', 'go.microsoft.com', 'dotnet.microsoft.com', 'developer.microsoft.com', 'learn.microsoft.com'])
+const runtimeLink = (value: string) => {
+  const href = sourceLink(value)
+  if (!href) return null
+  const url = new URL(href)
+  return runtimeHosts.has(url.hostname) && !url.port ? href : null
+}
 const sizeText = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MiB` : `${Math.round(bytes / 1024)} KiB`
 const phaseText = (phase?: string) => ({ downloading: '正在下载', archive: '正在下载资源包', downloading_archive: '正在下载资源包', resuming: '正在继续下载', cache_check: '正在检查已下载内容', retry_wait: '网络中断，正在重试', assembling: '正在生成地图', verifying: '正在校验', installing: '正在安装', completed: '已完成' })[phase ?? ''] ?? '正在准备地图'
 const remainingText = (seconds?: number | null) => {
@@ -24,6 +31,7 @@ export function ResourceSetupPanel() {
   const [selection, setSelection] = useState<string[] | null>(null)
   const [sourceChoice, setSourceChoice] = useState<string>('bwiki')
   const data = query.data
+  const runtimeDependencies = data?.runtime_dependencies ?? []
   const sources = data?.sources ?? [
     { id: 'bwiki', label: 'BWIKI（默认）', url: 'https://wiki.biligame.com/ap/', note: '从 BWIKI 官方瓦片 CDN 下载并本地拼图，国内网络推荐。' },
     { id: 'promilia_wiki', label: 'promilia.wiki', url: 'https://promilia.wiki/map', note: '通过 promilia.wiki 互动地图配方下载瓦片并本地拼图。' },
@@ -41,16 +49,46 @@ export function ResourceSetupPanel() {
   return (
     <section aria-labelledby="resource-setup-heading" className="space-y-5">
       <header className="flex items-center justify-between gap-3">
-        <h2 id="resource-setup-heading" className="text-xl font-semibold">下载地图</h2>
-        <Button size="sm" variant="ghost" disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw />重新检查</Button>
+        <h2 id="resource-setup-heading" className="text-xl font-semibold">运行资源</h2>
+        <Button size="sm" variant="ghost" disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw />重新检测</Button>
       </header>
-      <p className="text-sm leading-relaxed text-muted-foreground">
-        {health.data?.build?.kind === 'frozen' ? '运行环境已随程序提供，无需安装 Python 或 Node.js。' : '源码模式按锁文件安装环境；普通安装包会自带运行环境，无需手动配置。'}
-        通用模板、图标、OCR 模型和地图坐标资料已随包提供，无需另行下载。
-        首次使用只需下载至少一张地图；地图相互独立，可先选一张，完成后重启软件生效，不会自动开始巡航。
-      </p>
       {error && <p role="alert" className="text-sm text-destructive">{error.message}</p>}
       {!data ? <p role="status" className="text-sm text-muted-foreground">正在检查资源…</p> : <>
+        {runtimeDependencies.length > 0 && <section aria-labelledby="runtime-setup-heading" className="space-y-3 rounded-xl border p-4">
+          <h3 id="runtime-setup-heading" className="font-semibold">运行环境</h3>
+          <p className="text-xs leading-relaxed text-muted-foreground">缺少所需组件时，请前往微软官网下载安装器并自行运行。安装完成后点击“重新检测”，再重启 APAP。</p>
+          <ul className="space-y-3">
+            {runtimeDependencies.map((item) => {
+              const downloadUrl = runtimeLink(item.download_url)
+              const docsUrl = runtimeLink(item.docs_url)
+              const missingRequired = !item.available && item.required
+              return <li key={item.id} className={`space-y-2 rounded-lg border p-3 ${missingRequired ? 'border-warning/30 bg-warning/10' : ''}`}>
+                <div className="flex items-start justify-between gap-3">
+                  <h4 className="min-w-0 text-sm font-medium">{item.name}</h4>
+                  <span className={`shrink-0 rounded-md px-2 py-0.5 text-xs font-medium ${item.available ? 'bg-primary/10 text-primary' : missingRequired ? 'bg-warning/10 text-warning' : 'bg-muted text-muted-foreground'}`}>{item.available ? '已安装' : item.required ? '缺少 · 必需' : '未安装 · 可选'}</span>
+                </div>
+                <p className="text-xs text-muted-foreground">版本：{item.version || (item.available ? '未提供' : '未检测到')}</p>
+                <p className="text-sm leading-relaxed">{item.description}</p>
+                <p className="text-xs leading-relaxed text-muted-foreground">{item.windows_default}</p>
+                <div className="flex flex-wrap items-center gap-3">
+                  {downloadUrl && <a href={downloadUrl} target="_blank" rel="noreferrer" aria-label={`${item.name} 官网下载`}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring">
+                    <ExternalLink className="size-3.5" />官网下载
+                  </a>}
+                  {docsUrl && <a href={docsUrl} target="_blank" rel="noreferrer" aria-label={`${item.name} 官方说明`}
+                    className="rounded-sm text-xs text-muted-foreground underline underline-offset-2 outline-none focus-visible:ring-[3px] focus-visible:ring-ring">官方说明</a>}
+                  {!downloadUrl && <p className="text-xs text-muted-foreground">暂无可用的官方下载链接。</p>}
+                </div>
+              </li>
+            })}
+          </ul>
+        </section>}
+        <h3 className="font-semibold">下载地图</h3>
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          {health.data?.build?.kind === 'frozen' ? 'Python 已随程序提供，无需安装 Python 或 Node.js。' : '源码模式按锁文件安装 Python 依赖；普通安装包无需另装 Python 或 Node.js。'}
+          通用模板、图标、OCR 模型和地图坐标资料已随包提供，无需另行下载。
+          首次使用只需下载至少一张地图；地图相互独立，可先选一张，完成后重启软件生效，不会自动开始巡航。
+        </p>
         <div className="divide-y rounded-xl border px-4">
           {data.checks.filter((item) => item.key === 'maps').map((item) => <div key={item.key} className="flex items-start justify-between gap-4 py-3 text-sm">
             <div><p className="font-medium">{item.label}</p><p className="mt-1 text-xs text-muted-foreground">{item.detail}</p></div>
