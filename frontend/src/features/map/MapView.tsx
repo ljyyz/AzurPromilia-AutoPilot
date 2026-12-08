@@ -425,7 +425,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
 
     // autoPan: false —— 不让 Leaflet 平移地图腾空间，翻转由下面的重锚逻辑负责，行为可预测。
     const popup = L.popup({ maxWidth: 320, minWidth: 240, autoPan: false, closeButton: true })
-      .setLatLng([point.x, point.y])
+      .setLatLng(toLatLng(point.x, point.y))
       .setContent(card)
     map.openPopup(popup)
     // 点位靠容器顶部放不下时翻转：把锚点下移到「图标底缘 + popup 高度」处，popup 渲染在其上方，视觉落在点位下方。
@@ -439,7 +439,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         const container = map.getContainer()
         const mapTop = container.getBoundingClientRect().top
         if (element.getBoundingClientRect().top >= mapTop) return
-        const cp = map.latLngToContainerPoint([point.x, point.y])
+        const cp = map.latLngToContainerPoint(toLatLng(point.x, point.y))
         const anchorY = cp.y + iconH / 2 + popupHeight + 6
         // popup 以锚点水平居中：右缘超出容器右缘时把锚点 X 夹回容器内（半宽 + 12px 边距）。
         const halfWidth = element.offsetWidth / 2
