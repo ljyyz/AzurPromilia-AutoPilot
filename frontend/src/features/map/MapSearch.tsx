@@ -11,7 +11,7 @@ import { pill } from './overlay-style'
 import { SpeciesPortrait } from './portraits'
 import { probabilityText } from './habitat-species'
 
-const kindNames = {
+export const kindNames = {
   spawn: '刷新点',
   teleport: '传送点',
   boss: 'Boss',
