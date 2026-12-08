@@ -46,7 +46,9 @@ class HudModelTests(unittest.TestCase):
         state = project_snapshot(SNAPSHOT)
         self.assertEqual((state.status, state.info, state.elapsed), ('运行中', '', '01:05'))
         self.assertEqual((state.route_id, state.eta, state.remaining_routes), ('206', '约 01:31', '2'))
-        self.assertEqual((state.route_name, state.task_eta, state.total_routes), ('林间巡航', '约 8 分', '5'))
+        # remaining 含当前航线（=total-索引）：显示成正向进度「第 4 条 / 共 5 条」。
+        self.assertEqual(state.route_metric, '4/5')
+        self.assertEqual((state.route_name, state.task_eta, state.total_routes), ('林间巡航', '剩余约8分钟', '5'))
         self.assertEqual((state.action, state.button_text), ('stop', '结束'))
         patrol = dict(SNAPSHOT['patrol'], eta_seconds=None, task_eta_seconds=None, remaining_routes=None)
         state = project_snapshot(dict(SNAPSHOT, patrol=patrol, elapsed=9000))
@@ -57,10 +59,10 @@ class HudModelTests(unittest.TestCase):
     def test_task_eta_does_not_borrow_route_eta_and_rounds_to_minutes(self):
         for value in (None, -1, float('inf'), float('nan'), '90', True, 10 ** 1000):
             self.assertEqual(task_eta_text(value), ESTIMATING)
-        self.assertEqual(task_eta_text(0), '不足 1 分')
-        self.assertEqual(task_eta_text(59.9), '不足 1 分')
-        self.assertEqual(task_eta_text(60), '约 1 分')
-        self.assertEqual(task_eta_text(60.1), '约 2 分')
+        self.assertEqual(task_eta_text(0), '剩余不足1分钟')
+        self.assertEqual(task_eta_text(59.9), '剩余不足1分钟')
+        self.assertEqual(task_eta_text(60), '剩余约1分钟')
+        self.assertEqual(task_eta_text(60.1), '剩余约2分钟')
         for overrides in ({'task_eta_seconds': None}, {'task_eta_seconds': -1}):
             state = project_snapshot(dict(SNAPSHOT, patrol=dict(SNAPSHOT['patrol'], **overrides)))
             self.assertEqual(state.task_eta, ESTIMATING)
@@ -614,7 +616,7 @@ class NativeWindowTests(unittest.TestCase):
         self.window.show(GEOMETRY, replace(state, elapsed='01:06'))
         self.gui.SetWindowPos.assert_not_called()
         self.gui.InvalidateRect.assert_not_called()
-        self.window.show(GEOMETRY, replace(state, task_eta='约 7 分'))
+        self.window.show(GEOMETRY, replace(state, task_eta='剩余约7分钟'))
         self.gui.SetWindowPos.assert_not_called()
         self.gui.InvalidateRect.assert_called_once_with(9999, None, False)
         self.window.show(replace(GEOMETRY, screen_top=80), state)
@@ -691,10 +693,10 @@ class NativeWindowTests(unittest.TestCase):
     def test_paint_uses_route_and_position_without_capture_and_releases_dc(self):
         self.window.show(GEOMETRY, project_snapshot(SNAPSHOT))
         self.window._wndproc(9999, CON.WM_PAINT, 0, 0)
-        self.assertEqual(self.gui.Polyline.call_count, 3)
-        self.assertEqual(self.gui.Ellipse.call_count, 5)
+        self.assertEqual(self.gui.Polyline.call_count, 5)
+        self.assertEqual(self.gui.Ellipse.call_count, 10)
         texts = [call.args[1] for call in self.gui.DrawText.call_args_list]
-        for text in ('206 · 林间巡航', '1/3', '2/5', '约 8 分', '结束'):
+        for text in ('206 · 林间巡航', '1/3', '4/5', '剩余约8分钟', '结束', '1', '2', '3'):
             self.assertIn(text, texts)
         for removed in ('本线剩余', '位置', '已用', '阶段', '01:31', '剩余含当前航线', '任务剩余 / 总条数'):
             self.assertFalse(any(removed in text for text in texts))
@@ -720,7 +722,7 @@ class NativeWindowTests(unittest.TestCase):
         self.assertIn(error.info, texts)
         self.assertNotIn(state.status, texts)
         self.assertIn('1/3', texts)
-        self.assertIn('2/5', texts)
+        self.assertIn('4/5', texts)
         self.assertTrue(all(call.args[3][3] <= HUD_HEIGHT for call in self.gui.DrawText.call_args_list))
         self.window.show(GEOMETRY, state)
         self.gui.DrawText.reset_mock()

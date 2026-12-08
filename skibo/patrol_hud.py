@@ -426,8 +426,8 @@ class _Win32Window:
         self._registered = True
         self._set_palette(self._state)
         self._fonts = {}
-        for name, size, weight in (('small', 12, 600), ('body', 13, 600), ('title', 14, 600),
-                                   ('metric', 17, 600)):
+        for name, size, weight in (('tiny', 9, 600), ('small', 12, 600), ('body', 13, 600),
+                                   ('title', 14, 600), ('metric', 17, 600)):
             font = g.LOGFONT()
             font.lfFaceName = 'Microsoft YaHei UI'
             font.lfHeight, font.lfWeight = -size, weight
@@ -677,10 +677,24 @@ class _Win32Window:
                 elif path:
                     px, py = path[0]
                     g.Ellipse(dc, px - 2, py - 2, px + 3, py + 3)
+            # 航点编号 1..N 与实心点（仅巡航态），当前目标编号高亮。
+            if not state.recording_id and not state.coordinates_only:
+                for index, point in enumerate(minimap.waypoints):
+                    if point is None:
+                        continue
+                    px, py = point
+                    dot(px, py, 'muted_foreground', radius=2)
+                    left = px + 2 if px + 13 <= x + width else px - 14
+                    top = py - 12 if py - 12 >= y else py + 1
+                    text(str(index + 1), (left, top, left + 12, top + 11), font='tiny',
+                         color='primary' if index == state.cursor else 'muted_foreground')
             if minimap.target is not None:
                 px, py = minimap.target
+                # 当前点位「圈 + 小旗子」：圆圈圈住点位，旗杆立在圆心、三角旗朝右上。
                 g.SelectObject(dc, self._pens['primary'])
                 g.Ellipse(dc, px - 4, py - 4, px + 5, py + 5)
+                g.Polyline(dc, [(px, py - 1), (px, py - 10)])
+                g.Polyline(dc, [(px, py - 10), (px + 8, py - 7), (px, py - 5), (px, py - 10)])
             if minimap.position is not None:
                 px, py = minimap.position
                 arrow = heading_chevron(minimap.position, state.heading)
@@ -708,12 +722,18 @@ class _Win32Window:
             g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
             g.Ellipse(dc, 179, 60, 188, 69)  # 航点
             text(state.point_metric, (196, 54, 272, 77), font='metric')
-            g.Polyline(dc, [(179, 92), (182, 85), (188, 92), (191, 85)])  # 航线
+            # 线路图标：起点圆点 + 折线 + 终点圆点，比单个折线符号更像「航线」。
+            g.Polyline(dc, [(180, 93), (183, 86), (187, 92), (191, 85)])  # 航线
+            dot(180, 93, 'muted_foreground', radius=2)
+            dot(191, 85, 'muted_foreground', radius=2)
             text(state.route_metric, (196, 79, 272, 102), font='metric')
             if not state.recording_id:
-                g.Ellipse(dc, 178, 112, 191, 125)  # 时间
+                g.SelectObject(dc, self._pens['muted_foreground'])
+                g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
+                g.Ellipse(dc, 178, 112, 190, 124)  # 时间
                 g.Polyline(dc, [(184, 114), (184, 119), (188, 121)])
-                text(state.task_eta, (196, 106, 272, 132), font='body')
+                # task_eta 是剩余时间粗估；「剩余约X分钟」较宽，用 small 字号并放宽右界避免省略号。
+                text(state.task_eta, (192, 106, 277, 132), font='small')
         finally:
             g.RestoreDC(dc, saved)
             g.EndPaint(hwnd, paint)
