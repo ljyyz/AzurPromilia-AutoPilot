@@ -7,6 +7,10 @@ from skibo.hud_model import HUD_WIDTH, HUD_HEIGHT, BUTTON_RECT, MINIMAP_RECT, pr
 
 SCALE = 3
 FONT_SIZES = dict(small=12, body=13, title=14, metric=17)
+# 右侧三行指标（计数/线路/剩余时间）共用同一图标槽位与文字起点：
+# 图标占 178..190（中心 184），图标右缘到文字左缘固定 6px，图标垂直中线对齐文字行中线。
+METRIC_ICON_LEFT, METRIC_ICON_RIGHT = 178, 190
+METRIC_TEXT_LEFT = METRIC_ICON_RIGHT + 6
 
 
 def _font(size, *, numeric=False):
@@ -113,21 +117,21 @@ def render_hud(state):
               'primary' if state.running else 'muted_foreground')
     ellipse((181, 39, 185, 43), status, fill=True)
     text(state.info or state.status, (190, 32, 274, 51), color=status, font='small')
-    # 计数行图标：旗子插在点位上（旗杆 + 三角旗 + 底部圆点），紧贴「1/9」左侧。
-    line([(184.5, 58.5), (184.5, 72.5)], width=1.2)
+    # 计数行图标：旗子插在点位上（旗杆 + 三角旗 + 底部圆点），整枚图标落在 178..190 槽位内。
+    line([(180, 56), (180, 72)], width=1.2)
     draw.polygon([tuple(round(coordinate * SCALE) for coordinate in point)
-                  for point in ((184.5, 58.5), (193, 62), (184.5, 65.5))],
+                  for point in ((180, 56), (METRIC_ICON_RIGHT, 60), (180, 64))],
                  fill=(*colors['muted_foreground'], 255))
-    ellipse((182, 72, 187, 77), fill=True)  # 底部圆点：旗杆立在这个点位上
-    text(state.point_metric, (196, 53, 274, 78), font='metric')
-    # 线路图标：起点圆点 + 折线 + 终点圆点，比单个折线符号更像「航线」。
-    line([(180, 93), (183, 86), (187, 92), (191, 85)], width=1.3)
-    ellipse((178, 91, 182, 95), fill=True)
-    ellipse((189, 83, 193, 87), fill=True)
-    text(state.route_metric, (196, 78, 274, 103), font='metric')
+    ellipse((METRIC_ICON_LEFT, 70, 183, 75), fill=True)  # 底部圆点：旗杆立在这个点位上
+    text(state.point_metric, (METRIC_TEXT_LEFT, 53, 274, 78), font='metric')
+    # 线路图标：起点圆点 + 折线 + 终点圆点，两端圆点撑满同一槽位。
+    line([(180, 94), (183, 87), (186, 93), (188, 87)], width=1.3)
+    ellipse((METRIC_ICON_LEFT, 92, 182, 96), fill=True)
+    ellipse((186, 85, METRIC_ICON_RIGHT, 89), fill=True)
+    text(state.route_metric, (METRIC_TEXT_LEFT, 78, 274, 103), font='metric')
     if not state.recording_id:
-        ellipse((178, 112, 191, 125))
-        line([(184, 114), (184, 119), (188, 121)])
+        ellipse((METRIC_ICON_LEFT, 113, METRIC_ICON_RIGHT, 125))
+        line([(184, 116), (184, 120), (187, 121)])
         # task_eta 是剩余时间粗估；「剩余约X分钟」较宽，用 small 字号并放宽右界避免省略号。
-        text(state.task_eta, (193, 104, 277, 133), font='small')
+        text(state.task_eta, (METRIC_TEXT_LEFT, 105, 279, 133), font='small')
     return image.resize((HUD_WIDTH, HUD_HEIGHT), Image.Resampling.LANCZOS)

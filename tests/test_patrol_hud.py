@@ -696,12 +696,23 @@ class NativeWindowTests(unittest.TestCase):
         # 小地图航点只保留圆点（不编号、不插旗）；计数「1/9」左侧是旗子插在点位上。
         self.assertEqual(self.gui.Polyline.call_count, 4)
         self.assertEqual(self.gui.Ellipse.call_count, 9)
-        self.assertIn([(184, 58), (184, 72)],
+        self.assertIn([(180, 56), (180, 72)],
                       [call.args[1] for call in self.gui.Polyline.call_args_list])  # 旗杆
         self.assertEqual(self.gui.Polygon.call_count, 1)  # 三角旗
-        self.assertEqual(self.gui.Polygon.call_args.args[1], [(184, 58), (193, 62), (184, 65)])
-        self.assertIn((182, 72, 187, 77),
-                      [call.args[1:] for call in self.gui.Ellipse.call_args_list])  # 底部圆点
+        self.assertEqual(self.gui.Polygon.call_args.args[1], [(180, 56), (190, 60), (180, 64)])
+        ellipses = [call.args[1:] for call in self.gui.Ellipse.call_args_list]
+        # 三行图标共用 178..190 槽位：左缘一致 178、右缘 190；右缘到文字左缘 196 统一 6px。
+        for bounds in ((178, 70, 183, 75),    # 旗底点
+                       (178, 92, 183, 97),    # 航线起点
+                       (186, 85, 191, 90),    # 航线终点
+                       (178, 113, 191, 126)):  # 时钟
+            self.assertIn(bounds, ellipses)
+        text_bounds = {call.args[1]: call.args[3] for call in self.gui.DrawText.call_args_list}
+        # 文字左缘统一 196，且每行文字框中线与图标垂直中线一致（65.5 / 90.5 / 119）。
+        for value, center in (('1/3', 65.5), ('4/5', 90.5), ('剩余约8分钟', 119)):
+            left, top, right, bottom = text_bounds[value]
+            self.assertEqual(left, 196)
+            self.assertEqual((top + bottom) / 2, center)
         texts = [call.args[1] for call in self.gui.DrawText.call_args_list]
         for text in ('206 · 林间巡航', '1/3', '4/5', '剩余约8分钟', '结束'):
             self.assertIn(text, texts)

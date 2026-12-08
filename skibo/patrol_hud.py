@@ -709,25 +709,25 @@ class _Win32Window:
                  color='warning' if state.info else status_color, font='small')
             g.SelectObject(dc, self._pens['muted_foreground'])
             g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
-            # 计数行图标：旗子插在点位上（旗杆 + 三角旗 + 底部圆点），紧贴「1/9」左侧。
-            g.Polyline(dc, [(184, 58), (184, 72)])  # 旗杆
+            # 计数行图标：旗子插在点位上（旗杆 + 三角旗 + 底部圆点），整枚图标落在 178..190 槽位内。
+            g.Polyline(dc, [(180, 56), (180, 72)])  # 旗杆
             g.SelectObject(dc, self._brushes['muted_foreground'])
-            g.Polygon(dc, [(184, 58), (193, 62), (184, 65)])  # 三角旗
-            g.Ellipse(dc, 182, 72, 187, 77)  # 底部圆点：旗杆立在这个点位上
+            g.Polygon(dc, [(180, 56), (190, 60), (180, 64)])  # 三角旗
+            g.Ellipse(dc, 178, 70, 183, 75)  # 底部圆点：旗杆立在这个点位上
             g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
             text(state.point_metric, (196, 54, 272, 77), font='metric')
-            # 线路图标：起点圆点 + 折线 + 终点圆点，比单个折线符号更像「航线」。
-            g.Polyline(dc, [(180, 93), (183, 86), (187, 92), (191, 85)])  # 航线
-            dot(180, 93, 'muted_foreground', radius=2)
-            dot(191, 85, 'muted_foreground', radius=2)
+            # 线路图标：起点圆点 + 折线 + 终点圆点，两端圆点撑满同一槽位。
+            g.Polyline(dc, [(180, 94), (183, 87), (186, 93), (188, 87)])  # 航线
+            dot(180, 94, 'muted_foreground', radius=2)
+            dot(188, 87, 'muted_foreground', radius=2)
             text(state.route_metric, (196, 79, 272, 102), font='metric')
             if not state.recording_id:
                 g.SelectObject(dc, self._pens['muted_foreground'])
                 g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
-                g.Ellipse(dc, 178, 112, 190, 124)  # 时间
-                g.Polyline(dc, [(184, 114), (184, 119), (188, 121)])
+                g.Ellipse(dc, 178, 113, 191, 126)  # 时间：13px 圆，几何中心 (184, 119)
+                g.Polyline(dc, [(184, 116), (184, 120), (187, 121)])
                 # task_eta 是剩余时间粗估；「剩余约X分钟」较宽，用 small 字号并放宽右界避免省略号。
-                text(state.task_eta, (192, 106, 277, 132), font='small')
+                text(state.task_eta, (196, 106, 279, 132), font='small')
         finally:
             g.RestoreDC(dc, saved)
             g.EndPaint(hwnd, paint)
