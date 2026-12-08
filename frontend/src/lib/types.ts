@@ -1205,7 +1205,7 @@ export interface MapPointDetails extends WorldPoint {
   id: string
   mapId: string
   name: string
-  kind: 'spawn' | 'teleport' | 'boss' | 'tp-observation' | 'motion-error' | 'egg-site'
+  kind: 'spawn' | 'teleport' | 'boss' | 'tp-observation' | 'motion-error' | 'egg-site' | 'poi'
   category?: string
   source?: string
   details?: Record<string, string | number>

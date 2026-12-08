@@ -174,6 +174,23 @@ const inspectPoint = (point: MapPointDetails) => {
   useUi.getState().selectMapPoint(point)
 }
 
+/** 收集物/官方点位图层的弹窗分类名，与 skibo/server/api.py LAYERS 的显示名保持一致。 */
+const COLLECTIBLE_CATEGORY: Record<string, string> = {
+  officialEggs: '奇波蛋',
+  colBerry: '浆果',
+  colHerb: '药材',
+  colFlower: '花卉',
+  colFood: '食材',
+  colBuild: '建材',
+  colTrees: '树木/灌木',
+  colOther: '其他采集物',
+  colChest: '固定宝箱',
+  colDailyChest: '每日随机宝箱',
+  colCollection: '野外采集建筑',
+  colPuzzle: '奇波解谜',
+  colChallenge: '探索挑战',
+}
+
 export function MapView() {
   const mapId = useUi((s) => s.mapId)
   const preferencesReady = useUi(s => s.preferencesReady)
@@ -570,7 +587,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       if (!pts?.length) continue
       const baseFillColor = colors[key] ?? '#94a3b8'
       const eggVisitedColor = colors.visitedEggs ?? '#a3e635'
-      for (const [x, y, name, alt] of pts) {
+      for (const [index, [x, y, name, alt]] of pts.entries()) {
         const displayName = name || key
         if (key !== 'officialEggs' && hiddenSet.has(displayName)) continue
         const eggVisited = key === 'officialEggs' && isEggVisited(x, y)
@@ -610,7 +627,18 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         })
         const zText = typeof alt === 'number' && Number.isFinite(alt) ? ` · Z ${(alt * upm).toFixed(0)}` : ''
         const visitTag = eggVisited ? ' · 今日已访问' : ''
+        const point = {
+          id: `${key}:${index}`,
+          mapId: geometry.id,
+          kind: 'poi' as const,
+          category: COLLECTIBLE_CATEGORY[key] ?? key,
+          name: displayName,
+          x,
+          y,
+          z: typeof alt === 'number' && Number.isFinite(alt) ? alt : undefined,
+        }
         marker.bindTooltip(tooltip(`${displayName}${visitTag}${zText}`), { direction: 'top', opacity: 0.94 })
+          .on('click', event => { consumeMapEvent(event); inspectPoint(point) })
         marker.addTo(targetGroup)
       }
     }

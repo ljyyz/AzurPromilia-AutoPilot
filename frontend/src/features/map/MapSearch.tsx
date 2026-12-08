@@ -18,6 +18,7 @@ const kindNames = {
   'tp-observation': 'TP缓存观测',
   'motion-error': '报告实测端点',
   'egg-site': '蛋巢穴目录参考（非实测）',
+  poi: '地图点位',
 }
 export function MapSearch() {
   const { mapId, mapPoint, mapSearchOpen, setMapSearchOpen, selectMapPoint } = useUi()
