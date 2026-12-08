@@ -118,6 +118,18 @@ class RuntimeStartupTests(unittest.TestCase):
         self.detect.assert_not_called()
         self.clr.assert_not_called()
 
+    def test_missing_runtime_does_not_unload_local_mode_on_child_switch(self):
+        import asyncio
+        from skibo.child_session_gateway import ApapHostDispatcher
+        self.rows[1]['available'] = False
+        manager = SimpleNamespace(mode='local', config=MagicMock())
+        dispatcher = SimpleNamespace(manager=manager, _unload_local=MagicMock())
+        with patch('skibo.child_session.sys.platform', 'win32'), self.assertRaisesRegex(SessionError, '设置 → 运行资源'):
+            asyncio.run(ApapHostDispatcher._switch(dispatcher, 'child'))
+        dispatcher._unload_local.assert_not_called()
+        manager.config.save.assert_not_called()
+        self.assertEqual(manager.mode, 'local')
+
     def test_child_host_reports_missing_runtime_without_spawning(self):
         self.rows[1]['available'] = False
         host = NativeHost(self.resources / 'native/apap_desktop_host.exe', lambda event: None)

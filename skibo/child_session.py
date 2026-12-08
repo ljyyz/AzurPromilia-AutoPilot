@@ -142,6 +142,15 @@ class HostCommandError(SessionError):
     pass
 
 
+def require_child_session_runtime():
+    if sys.platform != 'win32':
+        return
+    from skibo.runtime_requirements import runtime_requirements
+    desktop_runtime = next(row for row in runtime_requirements() if row['id'] == 'dotnet_desktop8')
+    if not desktop_runtime['available']:
+        raise SessionError('缺少 .NET 8 Desktop Runtime x64。请在“设置 → 运行资源”点击官方下载安装，完成后重启 APAP。')
+
+
 def validate_config(values):
     for key, value in values.items():
         if key not in DEFAULT_CONFIG or type(value) is not type(DEFAULT_CONFIG[key]):
@@ -198,11 +207,7 @@ class NativeHost:
                     return {}
                 if not self.exe.is_file():
                     raise SessionError(f'找不到子会话宿主：{self.exe}')
-                if sys.platform == 'win32':
-                    from skibo.runtime_requirements import runtime_requirements
-                    desktop_runtime = next(row for row in runtime_requirements() if row['id'] == 'dotnet_desktop8')
-                    if not desktop_runtime['available']:
-                        raise SessionError('缺少 .NET 8 Desktop Runtime x64。请在“设置 → 运行资源”点击官方下载安装，完成后重启 APAP。')
+                require_child_session_runtime()
                 diagnostics = _HostDiagnostics()
                 diagnostics.remember(fields)
                 self.process = subprocess.Popen(
