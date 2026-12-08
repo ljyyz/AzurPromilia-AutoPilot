@@ -14,6 +14,7 @@ import {
   useEggs,
   useGeometry,
   useLayerDefs,
+  useChildSessionStatus,
   useMaps,
   useManualObservation,
   useMacroPlan,
@@ -192,6 +193,17 @@ export function MapView() {
           <Button variant="outline" size="sm" className="mt-3" onClick={() => void maps.refetch()}>
             重试地图列表
           </Button>
+        </div>
+      </div>
+    )
+  const childSession = useChildSessionStatus()
+  const childStandby = childSession.data?.mode === 'child' && !childSession.data?.worker_ready
+  if (maps.data?.length === 0 && childStandby)
+    return (
+      <div className="grid h-full place-items-center p-10 text-center text-sm text-muted-foreground">
+        <div className="max-w-sm space-y-2">
+          <p className="font-medium text-foreground">后台子会话未启动</p>
+          <p className="text-xs leading-relaxed">当前为单引擎隔离模式；点击左侧「启动子会话」后会自动加载地图与航线，本地已下载的地图并未丢失。</p>
         </div>
       </div>
     )

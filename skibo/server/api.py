@@ -42,7 +42,7 @@ CATEGORIES = [
                               '镜头转向死区(度)', '镜头单次转向上限(像素)', '停键点按S刹车', '刹车点按时长(秒)',
                               '终点允许小地图确认', '镜头弧线过点', 'A大角快速转向', 'A跟随宽容恢复', 'B大角两阶段转向', 'B预测偏航恢复', 'B实测航迹镜头纠正', PIVOT_TAP_SCALE_CONFIG_KEY, '起飞方式',
                               'TP落地朝向覆盖']),
-    ('cruise', '巡航与标定', ['飞行速度(单位)', '地面速度(单位)', '米↔单位换算', '大地图校准间隔(秒)',
+    ('cruise', '巡航与标定', ['飞行速度(单位)', '地面速度(单位)', '大地图校准间隔(秒)',
                               '冲刺加速', '冲刺时长(秒)', '冲刺冷却(秒)',
                               '速度采样间隔(秒)', '饱食度采样间隔(秒)']),
     ('minimap', '小地图识别', ['小地图可信分数', '小地图警戒分数', '小地图watch融合权重',
@@ -331,7 +331,7 @@ class Api:
                 world = viewer.maps[mid]
                 task = self._task()
                 config = self._current_config(task, getattr(task, 'default_config', {}) or {})
-                units = float(config.get('米↔单位换算', 3.2768))
+                from src.map.terrain import resolve_map_units_per_meter; units = resolve_map_units_per_meter(map_id, self.root)
                 if not math.isfinite(units) or units <= 0:
                     raise ValueError('米与地图单位的换算无效')
                 try:
@@ -420,7 +420,7 @@ class Api:
                 raise ValueError('所选录制地图不存在')
             world = viewer.maps[map_id]
             config = self._current_config(self._task(), {})
-            units = float(config.get('米↔单位换算', 3.2768))
+            from src.map.terrain import resolve_map_units_per_meter; units = resolve_map_units_per_meter(map_id, self.root)
             if not math.isfinite(units) or units <= 0:
                 raise ValueError('米与地图单位的换算无效')
             preference = self._exploration_preference(config, map_id)

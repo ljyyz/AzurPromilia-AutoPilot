@@ -119,7 +119,7 @@ class TerrainAltitudeLoop:
                 if field is not None:
                     self.field = field
                     self.enabled = True
-                    self.upm = float(field.get('units_per_meter') or 3.2768)
+                    from src.map.terrain import resolve_map_units_per_meter; self.upm = resolve_map_units_per_meter(str(map_id), Path(data_root))
                     if field.get('ceiling_z') is not None and math.isfinite(float(field['ceiling_z'])):
                         self.ceiling_z = float(field['ceiling_z'])
             except Exception:
