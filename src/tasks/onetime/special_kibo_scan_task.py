@@ -7696,14 +7696,14 @@ class SpecialKiboScanTask(BaseGameTask):
             else:
                 self.sleep(0.1)
             self._patrol_budget()
-            from src.map.terrain import resolve_map_minimap_radius_m, resolve_map_units_per_meter
-            self._patrol_units = resolve_map_units_per_meter(self._patrol_map_id, getattr(self, "storage_root", None))
             world_map = self._registry.get(self.config.get("地图"))
             if world_map is None:
                 raise NavigationError("地图不可用")
             self._patrol_catalog = load_patrol_points(world_map)
             self._patrol_map_id = map_identity(world_map)
             self._patrol_landmark_names = None
+            from src.map.terrain import resolve_map_minimap_radius_m, resolve_map_units_per_meter
+            self._patrol_units = resolve_map_units_per_meter(self._patrol_map_id, getattr(self, "storage_root", None))
             self._patrol_minimap_radius_m = resolve_map_minimap_radius_m(self._patrol_map_id, self._patrol_units, raw_radius_m=world_map.minimap.radius_m)
             from src.image.actual_special_kibo import ActualSpecialKiboDetector
             from src.map.discovery_journal import DiscoveryJournal
