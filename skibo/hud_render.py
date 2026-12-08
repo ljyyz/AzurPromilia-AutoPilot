@@ -6,7 +6,7 @@ from PIL import Image, ImageDraw, ImageFont
 from skibo.hud_model import HUD_WIDTH, HUD_HEIGHT, BUTTON_RECT, MINIMAP_RECT, project_minimap, heading_chevron
 
 SCALE = 3
-FONT_SIZES = dict(small=12, body=13, title=14, metric=17, tiny=9)
+FONT_SIZES = dict(small=12, body=13, title=14, metric=17)
 
 
 def _font(size, *, numeric=False):
@@ -81,26 +81,13 @@ def render_hud(state):
         elif path:
             px, py = path[0]
             ellipse((px-1.5, py-1.5, px+1.5, py+1.5))
-    # 航点编号 1..N 与实心点（仅巡航态；录制轨迹与只读坐标不编号），当前目标编号高亮。
+    # 巡航态航点只画小圆点：不编号、不插旗，当前点位同样是圆点。
     if not state.recording_id and not state.coordinates_only:
-        for index, point in enumerate(minimap.waypoints):
+        for point in minimap.waypoints:
             if point is None:
                 continue
             px, py = point
             ellipse((px-1.6, py-1.6, px+1.6, py+1.6), fill=True)
-            # 编号放点位右上，贴近小地图边缘时换到左侧/下侧，避免溢出。
-            left = px + 2 if px + 13 <= x + w else px - 14
-            top = py - 12 if py - 12 >= y else py + 1
-            text(str(index + 1), (left, top, left + 12, top + 11), font='tiny',
-                 color='primary' if index == state.cursor else 'muted_foreground')
-    if minimap.target is not None:
-        px, py = minimap.target
-        # 当前点位「圈 + 小旗子」：圆圈圈住点位，旗杆立在圆心、三角旗朝右上。
-        ellipse((px-4, py-4, px+4, py+4), 'primary', width=1.7)
-        line([(px, py - 1), (px, py - 10)], 'primary', width=1.2)
-        draw.polygon([tuple(round(coordinate * SCALE) for coordinate in point)
-                      for point in ((px + .5, py - 10), (px + 8, py - 7.5), (px + .5, py - 5))],
-                     fill=(*colors['primary'], 255))
     if minimap.position is not None:
         px, py = minimap.position
         arrow = heading_chevron(minimap.position, state.heading)
@@ -126,7 +113,11 @@ def render_hud(state):
               'primary' if state.running else 'muted_foreground')
     ellipse((181, 39, 185, 43), status, fill=True)
     text(state.info or state.status, (190, 32, 274, 51), color=status, font='small')
-    ellipse((179, 60, 188, 69))
+    # 计数行图标：小旗子（旗杆 + 三角旗），紧贴「1/9」左侧。
+    line([(184.5, 58.5), (184.5, 72.5)], width=1.2)
+    draw.polygon([tuple(round(coordinate * SCALE) for coordinate in point)
+                  for point in ((184.5, 58.5), (193, 62), (184.5, 65.5))],
+                 fill=(*colors['muted_foreground'], 255))
     text(state.point_metric, (196, 53, 274, 78), font='metric')
     # 线路图标：起点圆点 + 折线 + 终点圆点，比单个折线符号更像「航线」。
     line([(180, 93), (183, 86), (187, 92), (191, 85)], width=1.3)

@@ -426,7 +426,7 @@ class _Win32Window:
         self._registered = True
         self._set_palette(self._state)
         self._fonts = {}
-        for name, size, weight in (('tiny', 9, 600), ('small', 12, 600), ('body', 13, 600),
+        for name, size, weight in (('small', 12, 600), ('body', 13, 600),
                                    ('title', 14, 600), ('metric', 17, 600)):
             font = g.LOGFONT()
             font.lfFaceName = 'Microsoft YaHei UI'
@@ -677,24 +677,13 @@ class _Win32Window:
                 elif path:
                     px, py = path[0]
                     g.Ellipse(dc, px - 2, py - 2, px + 3, py + 3)
-            # 航点编号 1..N 与实心点（仅巡航态），当前目标编号高亮。
+            # 巡航态航点只画小圆点：不编号、不插旗，当前点位同样是圆点。
             if not state.recording_id and not state.coordinates_only:
-                for index, point in enumerate(minimap.waypoints):
+                for point in minimap.waypoints:
                     if point is None:
                         continue
                     px, py = point
                     dot(px, py, 'muted_foreground', radius=2)
-                    left = px + 2 if px + 13 <= x + width else px - 14
-                    top = py - 12 if py - 12 >= y else py + 1
-                    text(str(index + 1), (left, top, left + 12, top + 11), font='tiny',
-                         color='primary' if index == state.cursor else 'muted_foreground')
-            if minimap.target is not None:
-                px, py = minimap.target
-                # 当前点位「圈 + 小旗子」：圆圈圈住点位，旗杆立在圆心、三角旗朝右上。
-                g.SelectObject(dc, self._pens['primary'])
-                g.Ellipse(dc, px - 4, py - 4, px + 5, py + 5)
-                g.Polyline(dc, [(px, py - 1), (px, py - 10)])
-                g.Polyline(dc, [(px, py - 10), (px + 8, py - 7), (px, py - 5), (px, py - 10)])
             if minimap.position is not None:
                 px, py = minimap.position
                 arrow = heading_chevron(minimap.position, state.heading)
@@ -720,7 +709,10 @@ class _Win32Window:
                  color='warning' if state.info else status_color, font='small')
             g.SelectObject(dc, self._pens['muted_foreground'])
             g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
-            g.Ellipse(dc, 179, 60, 188, 69)  # 航点
+            # 计数行图标：小旗子（旗杆 + 三角旗），紧贴「1/9」左侧。
+            g.Polyline(dc, [(184, 58), (184, 72)])  # 旗杆
+            g.SelectObject(dc, self._brushes['muted_foreground'])
+            g.Polygon(dc, [(184, 58), (193, 62), (184, 65)])  # 三角旗
             text(state.point_metric, (196, 54, 272, 77), font='metric')
             # 线路图标：起点圆点 + 折线 + 终点圆点，比单个折线符号更像「航线」。
             g.Polyline(dc, [(180, 93), (183, 86), (187, 92), (191, 85)])  # 航线
