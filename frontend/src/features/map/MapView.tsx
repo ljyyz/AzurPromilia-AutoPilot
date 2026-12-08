@@ -423,19 +423,30 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     })
     card.append(copyButton, copyMessage)
 
-    const popup = L.popup({ maxWidth: 320, minWidth: 240, autoPan: true, closeButton: true })
+    // autoPan: false —— 不让 Leaflet 平移地图腾空间，翻转由下面的重锚逻辑负责，行为可预测。
+    const popup = L.popup({ maxWidth: 320, minWidth: 240, autoPan: false, closeButton: true })
       .setLatLng([point.x, point.y])
       .setContent(card)
     map.openPopup(popup)
     // 点位靠容器顶部放不下时翻转：把锚点下移到「图标底缘 + popup 高度」处，popup 渲染在其上方，视觉落在点位下方。
+    // 双 rAF：等布局稳定后再测量，避免与动画中途的布局竞争导致量错。
     requestAnimationFrame(() => {
-      const element = popup.getElement()
-      if (!element) return
-      const mapTop = map.getContainer().getBoundingClientRect().top
-      if (element.getBoundingClientRect().top >= mapTop) return
-      const cp = map.latLngToContainerPoint([point.x, point.y])
-      const anchorY = cp.y + iconH / 2 + element.offsetHeight + 6
-      popup.setLatLng(map.containerPointToLatLng([cp.x, anchorY]))
+      requestAnimationFrame(() => {
+        const element = popup.getElement()
+        if (!element) return
+        const popupHeight = element.offsetHeight
+        if (!popupHeight || popupHeight <= 0) return
+        const container = map.getContainer()
+        const mapTop = container.getBoundingClientRect().top
+        if (element.getBoundingClientRect().top >= mapTop) return
+        const cp = map.latLngToContainerPoint([point.x, point.y])
+        const anchorY = cp.y + iconH / 2 + popupHeight + 6
+        // popup 以锚点水平居中：右缘超出容器右缘时把锚点 X 夹回容器内（半宽 + 12px 边距）。
+        const halfWidth = element.offsetWidth / 2
+        const margin = 12
+        const anchorX = Math.min(Math.max(cp.x, halfWidth + margin), container.clientWidth - halfWidth - margin)
+        popup.setLatLng(map.containerPointToLatLng([anchorX, anchorY]))
+      })
     })
   }
 
