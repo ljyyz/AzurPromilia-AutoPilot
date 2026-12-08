@@ -23,11 +23,12 @@ export const kindNames = {
 /** 详情卡坐标行：X/Y/Z 轴字母加粗，与地图 tooltip 样式一致。 */
 const AxisXYZ = ({ x, y, z }: { x: number; y: number; z: number | null }) => (
   <span className="font-mono">
-    <b className="font-bold">X</b> {x.toFixed(1)}
-    <b className="ml-2 font-bold">Y</b> {y.toFixed(1)}
+    <b className="font-bold">X</b>{' '}{x.toFixed(1)}{' '}
+    <b className="ml-2 font-bold">Y</b>{' '}{y.toFixed(1)}
     {z !== null && (
       <>
-        <b className="ml-2 font-bold">Z</b> {z.toFixed(1)}
+        {' '}
+        <b className="ml-2 font-bold">Z</b>{' '}{z.toFixed(1)}
       </>
     )}
   </span>

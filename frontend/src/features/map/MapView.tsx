@@ -85,10 +85,14 @@ const pointTooltip = (label: string, x: number, y: number, z?: number) => {
     axisEl.style.cssText = `font-weight:700;${index ? 'margin-left:8px;' : ''}margin-right:4px;`
     axisEl.textContent = axis
     coords.append(axisEl)
+    // 轴字母与数值之间用真实空格文本分隔，保证 innerText 也是 "X -1646" 而不是 "X-1646"。
+    coords.append(document.createTextNode(' '))
     const value = values[index]
     const valEl = document.createElement('span')
     valEl.textContent = typeof value === 'number' && Number.isFinite(value) ? String(Math.round(value)) : '—'
     coords.append(valEl)
+    // 数值与下一个轴字母之间同样补空格文本，视觉间距不再只靠 margin。
+    if (index < values.length - 1) coords.append(document.createTextNode(' '))
   })
   element.append(coords)
   return element
@@ -331,7 +335,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     dl.append(row('坐标'))
     const coords = document.createElement('dd')
     coords.className = 'font-mono'
-    const axis = (label: string, value: number | null, spacing: boolean) => {
+    const axis = (label: string, value: number | null, spacing: boolean, trailingSpace: boolean) => {
       const axisEl = document.createElement('b')
       axisEl.className = spacing ? 'ml-2 font-bold' : 'font-bold'
       axisEl.textContent = label
@@ -340,10 +344,12 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       const valueEl = document.createElement('span')
       valueEl.textContent = typeof value === 'number' && Number.isFinite(value) ? value.toFixed(1) : '—'
       coords.append(valueEl)
+      // 数值与下一个轴字母之间补真实空格文本，避免 innerText 出现 "801.8Z" 这种粘连。
+      if (trailingSpace) coords.append(document.createTextNode(' '))
     }
-    axis('X', point.x, false)
-    axis('Y', point.y, true)
-    axis('Z', typeof zM === 'number' ? zM * upm : null, true)
+    axis('X', point.x, false, true)
+    axis('Y', point.y, true, true)
+    axis('Z', typeof zM === 'number' ? zM * upm : null, true, false)
     dl.append(coords)
     if (typeof zM === 'number') {
       dl.append(row('地平面高度'))
