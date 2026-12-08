@@ -744,15 +744,15 @@ class _Win32Window:
 
             g.SelectObject(dc, self._pens['muted_foreground'])
             g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
-            flag_icon(65.5)
+            flag_icon(65.0)
             g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
-            text(state.point_metric, (196, 54, 272, 77), font='metric')
-            route_icon(90.5)   # S 形连线与空心圆共用同一支 1px muted 画笔
-            text(state.route_metric, (196, 79, 272, 102), font='metric')
+            text(state.point_metric, (196, 52, 272, 78), font='metric')
+            route_icon(91.0)   # S 形连线与空心圆共用同一支 1px muted 画笔
+            text(state.route_metric, (196, 78, 272, 104), font='metric')
             if not state.recording_id:
-                clock_icon(119)
+                clock_icon(117.0)
                 # task_eta 是剩余时间粗估；「剩余约X分钟」较宽，用 small 字号并放宽右界避免省略号。
-                text(state.task_eta, (196, 106, 279, 132), font='small')
+                text(state.task_eta, (196, 104, 279, 130), font='small')
         finally:
             g.RestoreDC(dc, saved)
             g.EndPaint(hwnd, paint)

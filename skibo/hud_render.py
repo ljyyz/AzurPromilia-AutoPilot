@@ -14,9 +14,8 @@ FONT_SIZES = dict(small=12, body=13, title=14, metric=17)
 METRIC_ICON_INK_LEFT = 178
 METRIC_ICON_INK_RIGHT = 190
 METRIC_TEXT_LEFT = 196
-# 三枚图标的几何中心：按 3x 采样回落后量到的墨迹中心，正好落在同行文字墨迹中心
-# （计数 65.5、线路 89.5、剩余时间 118.5）的 ±1px 以内。
-METRIC_ICON_CENTERS = (65.5, 90.0, 119.0)
+# 三行等距排布：垂直中心 65 / 91 / 117，行距统一 26px，避免上两行与倒计时行间距不齐。
+METRIC_ICON_CENTERS = (65.0, 91.0, 117.0)
 
 
 def _font(size, *, numeric=False):
@@ -166,11 +165,11 @@ def render_hud(state):
     text(state.info or state.status, (190, 32, 274, 51), color=status, font='small')
     # 三行图标按墨迹对齐：左缘 178、右缘 190，垂直中心对齐各自行文字墨迹中心。
     flag_icon(METRIC_ICON_CENTERS[0])
-    text(state.point_metric, (METRIC_TEXT_LEFT, 53, 274, 78), font='metric')
+    text(state.point_metric, (METRIC_TEXT_LEFT, 52, 274, 78), font='metric')
     route_icon(METRIC_ICON_CENTERS[1])
-    text(state.route_metric, (METRIC_TEXT_LEFT, 78, 274, 103), font='metric')
+    text(state.route_metric, (METRIC_TEXT_LEFT, 78, 274, 104), font='metric')
     if not state.recording_id:
         clock_icon(METRIC_ICON_CENTERS[2])
         # task_eta 是剩余时间粗估；「剩余约X分钟」较宽，用 small 字号并放宽右界避免省略号。
-        text(state.task_eta, (METRIC_TEXT_LEFT, 105, 279, 133), font='small')
+        text(state.task_eta, (METRIC_TEXT_LEFT, 104, 279, 130), font='small')
     return image.resize((HUD_WIDTH, HUD_HEIGHT), Image.Resampling.LANCZOS)

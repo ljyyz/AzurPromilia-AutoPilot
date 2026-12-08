@@ -706,14 +706,14 @@ class NativeWindowTests(unittest.TestCase):
         self.assertEqual(self.gui.Polygon.call_args.args[1], [(180, 56), (190, 60), (180, 64)])
         ellipses = [call.args[1:] for call in self.gui.Ellipse.call_args_list]
         # 三枚图标按墨迹对齐：左缘一致 178、右缘一致 190；右缘到文字框左缘 196 统一 6px。
-        for bounds in ((178, 70, 183, 75),    # 旗底点
+        for bounds in ((178, 70, 183, 74),    # 旗底点
                        (178, 93, 182, 97),    # 路线左下空心圆
-                       (186, 84, 190, 88),    # 路线右上空心圆
-                       (178, 113, 190, 125)):  # 时钟
+                       (186, 85, 190, 89),    # 路线右上空心圆
+                       (178, 111, 190, 123)):  # 时钟
             self.assertIn(bounds, ellipses)
         text_bounds = {call.args[1]: call.args[3] for call in self.gui.DrawText.call_args_list}
-        # 文字左缘统一 196，且每行文字框中线与图标垂直中线一致（65.5 / 90.5 / 119）。
-        for value, center in (('1/3', 65.5), ('4/5', 90.5), ('剩余约8分钟', 119)):
+        # 文字左缘统一 196，三行等距 26px，文字框中线与图标垂直中线一致（65 / 91 / 117）。
+        for value, center in (('1/3', 65), ('4/5', 91), ('剩余约8分钟', 117)):
             left, top, right, bottom = text_bounds[value]
             self.assertEqual(left, 196)
             self.assertEqual((top + bottom) / 2, center)
