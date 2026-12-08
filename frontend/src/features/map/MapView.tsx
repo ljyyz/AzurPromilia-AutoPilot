@@ -372,6 +372,21 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
 
     map.on('mousemove', (e: L.LeafletMouseEvent) => mapController.emitCursor({ x: e.latlng.lng, y: e.latlng.lat }))
     map.on('mouseout', () => mapController.emitCursor(null))
+    // 点位贴近容器顶部时，向上弹的气泡会被界面裁掉：自动翻转到点下方重排，尽量完整显示。
+    map.on('tooltipopen', (e: L.TooltipEvent) => {
+      const tip = e.tooltip
+      if (tip.options.direction !== 'top') return
+      const el = tip.getElement()
+      if (!el) return
+      if (el.getBoundingClientRect().top < map.getContainer().getBoundingClientRect().top) {
+        tip.options.direction = 'bottom'
+        tip.update()
+      }
+    })
+    map.on('tooltipclose', (e: L.TooltipEvent) => {
+      // 翻转是按本次打开位置临时决定的，关闭时还原，下次打开重新判定。
+      if (e.tooltip.options.direction === 'bottom') e.tooltip.options.direction = 'top'
+    })
     // 用户手动拖动地图 = 想自己看别处 → 自动关闭"跟随玩家"。
     // dragstart 只由指针拖动触发，跟随用的 setView/panTo 不会触发。
     map.on('dragstart', () => {
