@@ -6,7 +6,7 @@ Python、前端依赖与原生组件分别登记。CPython、WebView2 SDK、Open
 
 两项仍待核：proxy_tools 0.1.0的sdist与安装包没有正文，现已原样保留内容对应历史提交的BSD文本；发布包MIT元数据、源码BSD声明与正文存在冲突，且正文含占位符/异常拼接，不擅改或宣称已澄清。react-remove-scroll-bar 2.3.8发布包无正文，npm gitHead在声明仓库无法解析；找到的MIT文本是发布后补入，未作为2.3.8的准确正文收录。版本证据见collection-manifest及docs/THIRD_PARTY.md。
 
-自包含原生宿主新增的 .NET 8.0.34 运行时、WebView2 SDK 与 ServiceController 原始通知另见[自包含运行时清单](native/dotnet-self-contained-8.0.34/manifest.json)。该清单固定实际 NuGet 版本、来源及文本哈希，不更改既有批准状态。
+原生宿主相关 NuGet 原始通知另见[组件文本清单](native/dotnet-self-contained-8.0.34/manifest.json)。此目录沿用早期自包含候选的名称与收录范围；当前宿主使用外置 .NET 8 Desktop Runtime，保留这些原文不表示包内仍含 .NET 运行时，也不改变既有批准状态。
 
 原始项目LICENSE为GNU官方AGPL v3英文正文，来源https://www.gnu.org/licenses/agpl-3.0.txt，34523字节，SHA-256：0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0。项目代码选择AGPL-3.0-only不修改FSF许可原文。
 
