@@ -637,7 +637,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
           y,
           z: typeof alt === 'number' && Number.isFinite(alt) ? alt : undefined,
         }
-        marker.bindTooltip(tooltip(`${displayName}${visitTag}${zText}`), { direction: 'top', opacity: 0.94 })
+        marker.bindTooltip(tooltip(`${displayName}${visitTag} · ${Math.round(x)}, ${Math.round(y)}${zText}`), { direction: 'top', opacity: 0.94 })
           .on('click', event => { consumeMapEvent(event); inspectPoint(point) })
         marker.addTo(targetGroup)
       }
@@ -744,7 +744,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
             unbindKeys?.()
             unbindKeys = undefined
           })
-          .bindTooltip(tooltip(`${label} · ${p.name}${zText}`))
+          .bindTooltip(tooltip(`${label} · ${p.name} · ${p.x.toFixed(0)}, ${p.y.toFixed(0)}${zText}`))
           .on('click', event => { consumeMapEvent(event); inspectPoint(point) })
           .addTo(g.tp)
       }
@@ -771,7 +771,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         fillColor: '#f5c542',
         fillOpacity: 0.95,
       })
-        .bindTooltip(tooltip(`Boss · ${p.name}${zText}`))
+        .bindTooltip(tooltip(`Boss · ${p.name} · ${p.x.toFixed(0)}, ${p.y.toFixed(0)}${zText}`))
         .on('click', event => { consumeMapEvent(event); inspectPoint(point) })
         .addTo(g.tp)
     }
