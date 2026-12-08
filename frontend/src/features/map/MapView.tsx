@@ -439,6 +439,8 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         const container = map.getContainer()
         const mapTop = container.getBoundingClientRect().top
         if (element.getBoundingClientRect().top >= mapTop) return
+        // 已确认下翻：给箭头（tip）加镜像样式，使其出现在气泡顶部朝上指。
+        element.classList.add('point-popup-flipped')
         const cp = map.latLngToContainerPoint(toLatLng(point.x, point.y))
         const anchorY = cp.y + iconH / 2 + popupHeight + 6
         // popup 以锚点水平居中：右缘超出容器右缘时把锚点 X 夹回容器内（半宽 + 12px 边距）。
