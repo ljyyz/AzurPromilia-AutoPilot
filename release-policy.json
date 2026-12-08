@@ -2837,8 +2837,8 @@
       "path": "skibo/server/api.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "b56571e6cd3fea618bd478865b1fa067d770ddaab2dba99005cf5a9b9b3a79ba",
-      "size": 156855
+      "sha256": "82c4333855ab950c8f5528de3019d707294a610ccad1d02d03516eca076fafe4",
+      "size": 154185
     },
     {
       "path": "skibo/server/app.py",

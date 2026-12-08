@@ -2015,7 +2015,7 @@ class Api:
         url = f'https://ap.88480721.xyz/api/routes/{rid}'
         try:
             req = urllib.request.Request(url, headers={'User-Agent': 'APAP-Client/1.0', 'Accept': 'application/json'})
-            with urllib.request.urlopen(req, timeout=4.0) as resp:
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
                 raw = json.loads(resp.read().decode('utf-8', 'replace'))
             item = raw.get('item') if isinstance(raw, dict) else None
             if not isinstance(item, dict):
