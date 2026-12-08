@@ -696,16 +696,20 @@ class NativeWindowTests(unittest.TestCase):
         # 小地图航点只保留圆点（不编号、不插旗）；计数「1/9」左侧是旗子插在点位上。
         self.assertEqual(self.gui.Polyline.call_count, 4)
         self.assertEqual(self.gui.Ellipse.call_count, 9)
-        self.assertIn([(180, 56), (180, 72)],
-                      [call.args[1] for call in self.gui.Polyline.call_args_list])  # 旗杆
+        polylines = [call.args[1] for call in self.gui.Polyline.call_args_list]
+        self.assertIn([(180, 56), (180, 72)], polylines)  # 旗杆
+        route_path, = [path for path in polylines if len(path) > 4]
+        self.assertEqual(len(route_path), 28)  # lucide route 的 S 形连线（两段半圆各 12 个采样点）
+        self.assertEqual(min(x for x, _ in route_path), 179)  # S 形两端回弧在空心圆内侧
+        self.assertEqual(max(x for x, _ in route_path), 189)
         self.assertEqual(self.gui.Polygon.call_count, 1)  # 三角旗
         self.assertEqual(self.gui.Polygon.call_args.args[1], [(180, 56), (190, 60), (180, 64)])
         ellipses = [call.args[1:] for call in self.gui.Ellipse.call_args_list]
-        # 三行图标共用 178..190 槽位：左缘一致 178、右缘 190；右缘到文字左缘 196 统一 6px。
+        # 三枚图标按墨迹对齐：左缘一致 178、右缘一致 190；右缘到文字框左缘 196 统一 6px。
         for bounds in ((178, 70, 183, 75),    # 旗底点
-                       (178, 92, 183, 97),    # 航线起点
-                       (186, 85, 191, 90),    # 航线终点
-                       (178, 113, 191, 126)):  # 时钟
+                       (178, 93, 182, 97),    # 路线左下空心圆
+                       (186, 84, 190, 88),    # 路线右上空心圆
+                       (178, 113, 190, 125)):  # 时钟
             self.assertIn(bounds, ellipses)
         text_bounds = {call.args[1]: call.args[3] for call in self.gui.DrawText.call_args_list}
         # 文字左缘统一 196，且每行文字框中线与图标垂直中线一致（65.5 / 90.5 / 119）。

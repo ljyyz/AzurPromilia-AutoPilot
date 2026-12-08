@@ -707,25 +707,50 @@ class _Win32Window:
             dot(183, 41, 'warning' if state.info else status_color, radius=2)
             text(state.info or state.status, (190, 33, 272, 50),
                  color='warning' if state.info else status_color, font='small')
+            # 三行指标图标按墨迹对齐：左缘同为 178、右缘同为 190；垂直中心对齐各行文字。
+            def flag_icon(center):
+                top = center - 9.5
+                g.Polyline(dc, [(180, round(top)), (180, round(top + 16))])  # 旗杆
+                g.SelectObject(dc, self._brushes['muted_foreground'])
+                g.Polygon(dc, [(180, round(top)), (190, round(top + 4)), (180, round(top + 8))])  # 三角旗
+                g.Ellipse(dc, 178, round(top + 14), 183, round(top + 19))  # 底部圆点：旗杆立在这个点位上
+
+            def route_icon(center):
+                # lucide route：左下空心圆 + 右上空心圆 + S 形连线，与 hud_render 同几何。
+                scale = 12.0 / 20.0  # 24 视箱中图标横跨 x=2..22 共 20 单位
+
+                def px(x, y):
+                    return round(178 + (x - 2.) * scale), round(center + (y - 12.) * scale)
+
+                def ring(cx, cy):
+                    g.Ellipse(dc, round(cx - 1.9), round(cy - 1.9), round(cx + 1.9), round(cy + 1.9))
+                ring(180.4, center + 4.2)   # 左下空心圆
+                ring(187.6, center - 4.2)   # 右上空心圆
+                path = [px(9., 19.), px(17.5, 19.)]
+                for step in range(1, 13):   # 右凸半圆
+                    angle = math.pi * step / 12
+                    path.append(px(17.5 + 3.5 * math.sin(angle), 15.5 + 3.5 * math.cos(angle)))
+                path.append(px(6.5, 12.))
+                for step in range(1, 13):   # 左凸半圆
+                    angle = math.pi * step / 12
+                    path.append(px(6.5 - 3.5 * math.sin(angle), 8.5 + 3.5 * math.cos(angle)))
+                path.append(px(15., 5.))
+                g.Polyline(dc, path)
+
+            def clock_icon(center):
+                g.Ellipse(dc, 178, round(center - 6), 190, round(center + 6))  # 12px 圆环
+                g.Polyline(dc, [(184, round(center - 3)), (184, round(center + 1)),
+                                (187, round(center + 2))])
+
             g.SelectObject(dc, self._pens['muted_foreground'])
             g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
-            # 计数行图标：旗子插在点位上（旗杆 + 三角旗 + 底部圆点），整枚图标落在 178..190 槽位内。
-            g.Polyline(dc, [(180, 56), (180, 72)])  # 旗杆
-            g.SelectObject(dc, self._brushes['muted_foreground'])
-            g.Polygon(dc, [(180, 56), (190, 60), (180, 64)])  # 三角旗
-            g.Ellipse(dc, 178, 70, 183, 75)  # 底部圆点：旗杆立在这个点位上
+            flag_icon(65.5)
             g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
             text(state.point_metric, (196, 54, 272, 77), font='metric')
-            # 线路图标：起点圆点 + 折线 + 终点圆点，两端圆点撑满同一槽位。
-            g.Polyline(dc, [(180, 94), (183, 87), (186, 93), (188, 87)])  # 航线
-            dot(180, 94, 'muted_foreground', radius=2)
-            dot(188, 87, 'muted_foreground', radius=2)
+            route_icon(90.5)   # S 形连线与空心圆共用同一支 1px muted 画笔
             text(state.route_metric, (196, 79, 272, 102), font='metric')
             if not state.recording_id:
-                g.SelectObject(dc, self._pens['muted_foreground'])
-                g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
-                g.Ellipse(dc, 178, 113, 191, 126)  # 时间：13px 圆，几何中心 (184, 119)
-                g.Polyline(dc, [(184, 116), (184, 120), (187, 121)])
+                clock_icon(119)
                 # task_eta 是剩余时间粗估；「剩余约X分钟」较宽，用 small 字号并放宽右界避免省略号。
                 text(state.task_eta, (196, 106, 279, 132), font='small')
         finally:
