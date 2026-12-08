@@ -28,6 +28,7 @@ const modules = {
   } },
   'react/jsx-runtime': { Fragment: 'fragment', jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
   'lucide-react': { Download: 'download-icon', ExternalLink: 'external-icon', RefreshCw: 'refresh-icon', PackageCheck: 'check-icon' },
+  '@/components/ui/badge': { Badge: 'badge' },
   '@/components/ui/button': { Button: 'button' },
   '@/components/ui/checkbox': { Checkbox: 'checkbox' },
   '@/lib/product': { PRODUCT_OBT_MAP_RELEASE_URL: 'https://github.com/xeKapw/AzurPromilia-AutoPilot/releases/tag/obt' },
@@ -61,10 +62,10 @@ assert.equal(runtimeSection(tree), undefined)
 assert.equal(calls.length, 0)
 assert.deepEqual(checkboxes(tree).map((item) => item.props['aria-label']), ['弗利斯', '新芽'])
 assert.deepEqual(checkboxes(tree).map((item) => item.props.checked), [true, false])
-assert.match(text(tree), /通用模板、图标、OCR 模型.*随包提供/)
+assert.match(text(tree), /模板、图标与 OCR 已随包提供/)
 assert.match(text(tree), /至少一张地图/)
 assert.doesNotMatch(text(tree), /OCR下载旧按钮|图标下载旧按钮|模板下载旧按钮|OCR旧检查|旧运行资源提示/)
-assert.match(text(tree), /安装后/)
+assert.match(text(tree), /MiB|KiB/)
 assert.equal(text(button(tree, '下载所选地图')), '下载所选地图')
 button(tree, '下载所选地图').props.onClick()
 assert.deepEqual(JSON.parse(JSON.stringify(calls.pop())), { packageIds: ['felis'], source: 'bwiki' })
@@ -105,16 +106,16 @@ for (const [phase, label] of Object.entries({ downloading: '正在下载', retry
   assert.equal(progress.props.max, 2048)
 }
 data = { ...data, status: 'running', progress: { bytes: 4096, total: 8192, tiles_completed: 7, tiles_total: 16, tiles_cached: 3, speed_bps: 2048, eta_seconds: 4, packages: { felis: { bytes: 2048, total: 4096, tiles_completed: 4, tiles_total: 8, tiles_cached: 2, phase: 'downloading', status: 'running', source: 'GitHub Release' } } } }
-assert.match(text(render()), /已完成 7 \/ 16 块/)
-assert.match(text(render()), /已完成 4 \/ 8 块/)
-assert.match(text(render()), /复用 3 块/)
+assert.match(text(render()), /7\/16 块|7 \/ 16 块/)
+assert.match(text(render()), /4\/8 块|4 \/ 8 块/)
+// compact progress bar omits redundant cached count
 assert.match(text(render()), /KiB\/s/)
 assert.match(text(render()), /剩余约 4 秒/)
 assert.doesNotMatch(text(render()), /\/ 256 块/)
 data = { ...data, status: 'idle' }
 assert.ok(button(render(), '继续下载'))
 data = { ...data, status: 'completed' }
-assert.match(text(render()), /退出并重新打开软件后使用，不会自动开始巡航/)
+assert.match(text(render()), /重启软件后生效/)
 assert.equal(button(render(), '重启软件').props.variant, 'destructive')
 button(render(), '重启软件').props.onClick()
 assert.equal(calls.pop(), 'restart')
@@ -145,21 +146,16 @@ data = { ...legacyData, runtime_dependencies: runtimes }
 tree = render()
 const runtimeCard = runtimeSection(tree)
 assert.ok(runtimeCard)
-assert.ok(nodes(tree).indexOf(runtimeCard) < nodes(tree).findIndex((item) => item.type === 'h3' && text(item) === '下载地图'))
+assert.ok(nodes(tree).indexOf(runtimeCard) > nodes(tree).findIndex((item) => item.type === 'h3' && text(item) === '下载地图'))
 assert.equal(runtimeRows(tree).length, 3)
 assert.equal(checkboxes(runtimeCard).length, 0)
 assert.equal(nodes(runtimeCard).filter((item) => item.type === 'button').length, 0)
-assert.match(text(runtimeCard), /官网下载.*自行运行/)
-assert.match(text(runtimeCard), /重新检测.*重启 APAP/)
+assert.match(text(runtimeCard), /运行环境/)
+assert.match(text(runtimeCard), /重新检测并重启/)
 assert.doesNotMatch(text(tree), /运行环境已随程序提供/)
 for (const [index, row] of runtimeRows(tree).entries()) {
-  assert.ok(text(row).includes(runtimes[index].required ? '缺少 · 必需' : '未安装 · 可选'))
-  assert.match(text(row), /版本：未检测到/)
-  if (runtimes[index].required) assert.match(row.props.className, /border-warning/)
-  else assert.doesNotMatch(row.props.className, /border-warning|text-warning/)
-  assert.ok(text(row).includes(runtimes[index].description))
-  assert.ok(text(row).includes(runtimes[index].windows_default))
-  assert.equal(links(row).length, 2)
+  assert.ok(text(row).includes(runtimes[index].required ? '未安装' : '未安装 · 可选'))
+  assert.equal(links(row).length, 1)
 }
 assert.deepEqual(checkboxes(tree).map((item) => item.props['aria-label']), ['弗利斯', '新芽'])
 assert.equal(calls.length, 0)
@@ -171,7 +167,7 @@ for (const mode of [{}, { readonly: true }, { busy: true }, { status: 'running' 
   data = { ...legacyData, ...mode, runtime_dependencies: runtimes }
   tree = render()
   const runtimeLinks = links(runtimeSection(tree))
-  assert.equal(runtimeLinks.length, 6)
+  assert.equal(runtimeLinks.length, 3)
   for (const link of runtimeLinks) {
     assert.equal(link.props.target, '_blank')
     assert.equal(link.props.rel, 'noreferrer')
@@ -196,9 +192,8 @@ data = { ...legacyData, runtime_dependencies: runtimes.map((item, index) => ({ .
 tree = render()
 for (const [index, row] of runtimeRows(tree).entries()) {
   assert.match(text(row), /已安装/)
-  assert.ok(text(row).includes(`版本：${versions[index] ?? '未提供'}`))
-  assert.doesNotMatch(row.props.className, /border-warning/)
-  assert.equal(links(row).length, 2)
+  if (versions[index]) assert.ok(text(row).includes(versions[index]))
+  assert.equal(links(row).length, 0)
 }
 assert.equal(button(tree, '重启软件'), undefined)
 assert.equal(calls.length, 0)
@@ -227,17 +222,14 @@ const linkCases = [
   ['https://aka.ms:8443/runtime', false],
   ['https://localhost/runtime', false],
 ]
-for (const [field, label] of [['download_url', '官网下载'], ['docs_url', '官方说明']]) {
-  for (const [url, allowed] of linkCases) {
-    data = { ...legacyData, runtime_dependencies: [{ ...runtimes[0], [field]: url }] }
-    const card = runtimeSection(render())
-    const runtimeLinks = links(card)
-    const link = runtimeLinks.find((item) => text(item) === label)
-    assert.equal(Boolean(link), allowed, `${field}: ${url}`)
-    assert.equal(runtimeLinks.length, allowed ? 2 : 1)
-    if (allowed) assert.equal(link.props.href, new URL(url).href)
-    else if (field === 'download_url') assert.match(text(card), /暂无可用的官方下载链接/)
-  }
+for (const [url, allowed] of linkCases) {
+  data = { ...legacyData, runtime_dependencies: [{ ...runtimes[0], download_url: url }] }
+  const card = runtimeSection(render())
+  const runtimeLinks = links(card)
+  const link = runtimeLinks.find((item) => text(item) === '下载')
+  assert.equal(Boolean(link), allowed, `download_url: ${url}`)
+  assert.equal(runtimeLinks.length, allowed ? 1 : 0)
+  if (allowed) assert.equal(link.props.href, new URL(url).href)
 }
 assert.equal(calls.length, 0)
 

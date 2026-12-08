@@ -5203,7 +5203,7 @@ class SpecialKiboScanTask(BaseGameTask):
         route = validate_route(row, world) if row is not None else None
         if getattr(route, 'input_track', None) is not None:
             raise NavigationError('输入轨不支持失败后继续；不会重发起飞、升降或移动')
-        return candidate.validate(world, cfg.get('米↔单位换算', 3.2768), route)
+        from src.map.terrain import resolve_map_units_per_meter; return candidate.validate(world, resolve_map_units_per_meter(getattr(world, 'map_id', None) or getattr(self, '_patrol_map_id', None), getattr(self, 'storage_root', None)), route)
 
     def _patrol_recovery_handoff(self, launch, report):
         from src.interaction.foreground import activate_recovery_window, RecoveryFocusUnavailable
@@ -7696,14 +7696,15 @@ class SpecialKiboScanTask(BaseGameTask):
             else:
                 self.sleep(0.1)
             self._patrol_budget()
-            self._patrol_units = float(self.config.get("米↔单位换算", 3.2768))
+            from src.map.terrain import resolve_map_minimap_radius_m, resolve_map_units_per_meter
+            self._patrol_units = resolve_map_units_per_meter(self._patrol_map_id, getattr(self, "storage_root", None))
             world_map = self._registry.get(self.config.get("地图"))
             if world_map is None:
                 raise NavigationError("地图不可用")
             self._patrol_catalog = load_patrol_points(world_map)
             self._patrol_map_id = map_identity(world_map)
             self._patrol_landmark_names = None
-            self._patrol_minimap_radius_m = world_map.minimap.radius_m
+            self._patrol_minimap_radius_m = resolve_map_minimap_radius_m(self._patrol_map_id, self._patrol_units, raw_radius_m=world_map.minimap.radius_m)
             from src.image.actual_special_kibo import ActualSpecialKiboDetector
             from src.map.discovery_journal import DiscoveryJournal
             from src.map.special_kibo_sightings import SpecialKiboSightings

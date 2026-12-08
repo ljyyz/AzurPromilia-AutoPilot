@@ -594,7 +594,7 @@ def main(args, startup):
                                 proc.kill()
                             except Exception:
                                 pass
-                trace.event('native_desktop_host', 'end', exit_code=exit_code)
+                trace.event('native_desktop_host', 'end')
                 if exit_code:
                     notify_error('桌面宿主未能启动或异常退出（退出码：' + str(exit_code) + '）。请检查运行环境或本次日志。')
                     return 1
