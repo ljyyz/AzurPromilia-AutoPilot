@@ -651,6 +651,8 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
   }, [layers, persistentScan, persistentCoverage, editing])
   const runId = useUi((s) => s.runId)
   const hoverRoute = useUi((s) => s.hoverRoute)
+  const patrolFolderFilter = useUi((s) => s.patrolFolderFilter)
+  const routeFolderFilter = useUi((s) => s.routeFolderFilter)
   const viewer = useViewer(geometry.id, historic ? runId : null)
   const manualObservation = useManualObservation(geometry.id)
   const observations = useObservations(geometry.id, !historic && !editing && !recording)
@@ -1066,6 +1068,20 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     // 计划覆盖默认按 78m 半径，仅转弯角度 > 90° 的急弯处平滑收窄至 55m
     const cornerRadius = !historic && radius > 0 ? radius * (55 / 78) : undefined
     const allSaved = savedStore?.routes ?? []
+    const rawFolderFilter = editing ? routeFolderFilter : onPatrolPage ? patrolFolderFilter : '__all__'
+    const knownFolders = new Set<string>([
+      ...(savedStore?.folders ?? []).map((f) => f.trim()).filter(Boolean),
+      ...allSaved.map((r) => (r.folder || '').trim()).filter(Boolean),
+    ])
+    const activeFolderFilter =
+      rawFolderFilter === '__all__' || rawFolderFilter === '__default__' || knownFolders.has(rawFolderFilter)
+        ? rawFolderFilter
+        : '__all__'
+    const matchesFolderFilter = (routeItem: { folder?: string | null }) => {
+      if (activeFolderFilter === '__all__') return true
+      const f = (routeItem.folder || '').trim()
+      return activeFolderFilter === '__default__' ? !f : f === activeFolderFilter
+    }
     const hasQsRoutes = allSaved.some((r) => r.id.startsWith('qs-'))
     const idleRoutes = hasQsRoutes
       ? allSaved.filter((r) => {
@@ -1106,6 +1122,10 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         wp && Array.isArray((wp as { actions?: { kind?: string }[] }).actions)
           ? (wp as { actions?: { kind?: string }[] }).actions!.map((a) => String(a?.kind ?? '').toLowerCase())
           : []
+      const showOtherCov = planned || matchesFolderFilter(savedMeta ?? (r as { folder?: string | null }))
+      if (!planned && !showOtherCov) {
+        // 非当前分类内的其他线路跳过渲染 otherRoutes 覆盖
+      } else
       for (const path of paths) {
         const covLayer = planned ? 'coverage' : 'otherRoutes'
         const covColor = planned
@@ -1302,7 +1322,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     }
     if (editing)
       for (const [index, route] of idleRoutes.entries()) {
-        if (route.id !== draftRoute?.id) for (const path of routePaths(route))
+        if (route.id !== draftRoute?.id && matchesFolderFilter(route)) for (const path of routePaths(route))
           band(path, radius, 'otherRoutes', defs.data?.rainbow[index % (defs.data?.rainbow.length || 1)] ?? color('otherRoutes'), `other:${route.id}`, cornerRadius)
       }
     coverageRef.current?.setData(coverage, geometry)

@@ -93,6 +93,10 @@ interface UiState {
   /** 巡航时地图自动跟随玩家（拖动地图会临时关闭，点跟随按钮恢复） */
   followPlayer: boolean
   setFollowPlayer: (v: boolean) => void
+  patrolFolderFilter: string
+  setPatrolFolderFilter: (v: string) => void
+  routeFolderFilter: string
+  setRouteFolderFilter: (v: string) => void
   selectMapPoint: (point: MapPointDetails | null) => void
   discoverySelection: string | null
   selectDiscovery: (key: string | null) => Promise<void>
@@ -184,6 +188,10 @@ export const useUi = create<UiState>()(
       layerDefaults: {},
       followPlayer: true,
       setFollowPlayer: (followPlayer) => set({ followPlayer }),
+      patrolFolderFilter: '__all__',
+      setPatrolFolderFilter: (patrolFolderFilter) => set({ patrolFolderFilter }),
+      routeFolderFilter: '__all__',
+      setRouteFolderFilter: (routeFolderFilter) => set({ routeFolderFilter }),
       hoverRoute: null,
       mapPoint: null,
       mapSearchOpen: false,
