@@ -20,13 +20,15 @@ from src.map.input_track import number as track_number, validate_input_track
 from src.map.route_actions import MAX_ACTIONS, RouteAction, validate_actions
 
 DEFAULT_PATH = Path(__file__).resolve().parents[2] / 'special_kibo_outputs/patrol_routes.json'
-#: 出厂默认航线：新芽山谷(100) 100001-100012，弗利斯城邦(101) 101001-101012（兼容旧版 101-112 / 201-212，
-#: 不可删除；可原位编辑保存，重置时从基线还原）。
+#: 发行默认航线：新芽 qs-sv-001～009、弗利斯 qs-felis-001～009，以及下列唯一刷闪 ID，共 19 条。
+#: 保留旧默认 ID 100001-100012 / 101001-101012 / 101-112 / 201-212 的兼容保护；
+#: 默认航线不可删除，可原位编辑保存；重置时从基线还原。
 MAP_CODES = {'sprout_valley': 100, 'felis': 101}
 DEFAULT_ROUTE_IDS = frozenset(
     [str(n) for n in range(100001, 100013)] + [str(n) for n in range(101001, 101013)]
     + [str(n) for n in range(201, 213)] + [str(n) for n in range(101, 113)]
-    + [f'qs-felis-{n:03d}' for n in range(1, 10)] + [f'qs-sv-{n:03d}' for n in range(1, 9)]
+    + [f'qs-felis-{n:03d}' for n in range(1, 10)] + [f'qs-sv-{n:03d}' for n in range(1, 10)]
+    + ['farm-491a45dd-e920-43ac-be55-9432a3aa50fe']
 )
 _BASELINE_PATH = DEFAULT_PATH.with_name('patrol_routes_baseline.json')
 MAX_ROUTE_DOCUMENT_BYTES = 4 * 1024 * 1024
