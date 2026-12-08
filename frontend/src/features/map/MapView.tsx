@@ -82,7 +82,7 @@ const pointTooltip = (label: string, x: number, y: number, z?: number) => {
   const values = [x, y, z]
   ;['X', 'Y', 'Z'].forEach((axis, index) => {
     const axisEl = document.createElement('b')
-    axisEl.style.cssText = `font-weight:700;${index ? 'margin-left:8px;' : ''}margin-right:3px;`
+    axisEl.style.cssText = `font-weight:700;${index ? 'margin-left:8px;' : ''}margin-right:4px;`
     axisEl.textContent = axis
     coords.append(axisEl)
     const value = values[index]
@@ -336,6 +336,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       axisEl.className = spacing ? 'ml-2 font-bold' : 'font-bold'
       axisEl.textContent = label
       coords.append(axisEl)
+      coords.append(document.createTextNode(' '))
       const valueEl = document.createElement('span')
       valueEl.textContent = typeof value === 'number' && Number.isFinite(value) ? value.toFixed(1) : '—'
       coords.append(valueEl)
