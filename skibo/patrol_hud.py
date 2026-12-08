@@ -709,10 +709,12 @@ class _Win32Window:
                  color='warning' if state.info else status_color, font='small')
             g.SelectObject(dc, self._pens['muted_foreground'])
             g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
-            # 计数行图标：小旗子（旗杆 + 三角旗），紧贴「1/9」左侧。
+            # 计数行图标：旗子插在点位上（旗杆 + 三角旗 + 底部圆点），紧贴「1/9」左侧。
             g.Polyline(dc, [(184, 58), (184, 72)])  # 旗杆
             g.SelectObject(dc, self._brushes['muted_foreground'])
             g.Polygon(dc, [(184, 58), (193, 62), (184, 65)])  # 三角旗
+            g.Ellipse(dc, 182, 72, 187, 77)  # 底部圆点：旗杆立在这个点位上
+            g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
             text(state.point_metric, (196, 54, 272, 77), font='metric')
             # 线路图标：起点圆点 + 折线 + 终点圆点，比单个折线符号更像「航线」。
             g.Polyline(dc, [(180, 93), (183, 86), (187, 92), (191, 85)])  # 航线

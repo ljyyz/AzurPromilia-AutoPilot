@@ -113,11 +113,12 @@ def render_hud(state):
               'primary' if state.running else 'muted_foreground')
     ellipse((181, 39, 185, 43), status, fill=True)
     text(state.info or state.status, (190, 32, 274, 51), color=status, font='small')
-    # 计数行图标：小旗子（旗杆 + 三角旗），紧贴「1/9」左侧。
+    # 计数行图标：旗子插在点位上（旗杆 + 三角旗 + 底部圆点），紧贴「1/9」左侧。
     line([(184.5, 58.5), (184.5, 72.5)], width=1.2)
     draw.polygon([tuple(round(coordinate * SCALE) for coordinate in point)
                   for point in ((184.5, 58.5), (193, 62), (184.5, 65.5))],
                  fill=(*colors['muted_foreground'], 255))
+    ellipse((182, 72, 187, 77), fill=True)  # 底部圆点：旗杆立在这个点位上
     text(state.point_metric, (196, 53, 274, 78), font='metric')
     # 线路图标：起点圆点 + 折线 + 终点圆点，比单个折线符号更像「航线」。
     line([(180, 93), (183, 86), (187, 92), (191, 85)], width=1.3)

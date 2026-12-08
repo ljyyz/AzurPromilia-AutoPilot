@@ -693,13 +693,15 @@ class NativeWindowTests(unittest.TestCase):
     def test_paint_uses_route_and_position_without_capture_and_releases_dc(self):
         self.window.show(GEOMETRY, project_snapshot(SNAPSHOT))
         self.window._wndproc(9999, CON.WM_PAINT, 0, 0)
-        # 小地图航点只保留圆点（不编号、不插旗）；计数「1/9」左侧改为小旗子。
+        # 小地图航点只保留圆点（不编号、不插旗）；计数「1/9」左侧是旗子插在点位上。
         self.assertEqual(self.gui.Polyline.call_count, 4)
-        self.assertEqual(self.gui.Ellipse.call_count, 8)
+        self.assertEqual(self.gui.Ellipse.call_count, 9)
         self.assertIn([(184, 58), (184, 72)],
                       [call.args[1] for call in self.gui.Polyline.call_args_list])  # 旗杆
         self.assertEqual(self.gui.Polygon.call_count, 1)  # 三角旗
         self.assertEqual(self.gui.Polygon.call_args.args[1], [(184, 58), (193, 62), (184, 65)])
+        self.assertIn((182, 72, 187, 77),
+                      [call.args[1:] for call in self.gui.Ellipse.call_args_list])  # 底部圆点
         texts = [call.args[1] for call in self.gui.DrawText.call_args_list]
         for text in ('206 · 林间巡航', '1/3', '4/5', '剩余约8分钟', '结束'):
             self.assertIn(text, texts)
