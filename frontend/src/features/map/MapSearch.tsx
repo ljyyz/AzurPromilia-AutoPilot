@@ -169,7 +169,7 @@ export function MapSearch() {
         )}
         {!query.trim() && !point && (
           <p className="mt-2 text-xs text-muted-foreground">
-            输入名称搜索，或点击地图上的刷新点、传送点、Boss查看详情。
+            输入名称搜索，或点击地图上的刷新点、传送点、Boss、蛋巢、宝箱与采集物查看详情。
           </p>
         )}
       </PopoverContent>

@@ -70,6 +70,29 @@ const tooltip = (text: string) => {
   element.textContent = text
   return element
 }
+/** 点位 tooltip：首行描述，次行 X/Y/Z 坐标，三个轴字母各自着色便于区分。 */
+const pointTooltip = (label: string, x: number, y: number, z?: number) => {
+  const element = document.createElement('span')
+  const title = document.createElement('span')
+  title.textContent = label
+  element.append(title)
+  const coords = document.createElement('span')
+  coords.style.cssText = 'display:block;white-space:nowrap;font-variant-numeric:tabular-nums;'
+  const axes: [string, string][] = [['X', '#ef4444'], ['Y', '#16a34a'], ['Z', '#2563eb']]
+  const values = [x, y, z]
+  axes.forEach(([axis, color], index) => {
+    const axisEl = document.createElement('b')
+    axisEl.style.cssText = `color:${color};font-weight:600;${index ? 'margin-left:8px;' : ''}margin-right:3px;`
+    axisEl.textContent = axis
+    coords.append(axisEl)
+    const value = values[index]
+    const valEl = document.createElement('span')
+    valEl.textContent = typeof value === 'number' && Number.isFinite(value) ? String(Math.round(value)) : '—'
+    coords.append(valEl)
+  })
+  element.append(coords)
+  return element
+}
 // 标签不扩展可拖动/点击范围，也不遮住相邻航点的鼠标事件；每个独立动作各自渲染为一个白底黑字无边框大圆角胶囊。
 const addAltitudeBadges = (
   marker: HTMLElement,
@@ -174,7 +197,7 @@ const inspectPoint = (point: MapPointDetails) => {
   useUi.getState().selectMapPoint(point)
 }
 
-/** 收集物/官方点位图层的弹窗分类名，与 skibo/server/api.py LAYERS 的显示名保持一致。 */
+/** 收集物/官方点位图层的弹窗分类名，与 skibo/server/api.py DESKTOP_LAYERS 的显示名对齐（col* 逐项一致；officialEggs 用短名「奇波蛋」）。 */
 const COLLECTIBLE_CATEGORY: Record<string, string> = {
   officialEggs: '奇波蛋',
   colBerry: '浆果',
@@ -625,7 +648,6 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
           fillColor,
           fillOpacity: 0.92,
         })
-        const zText = typeof alt === 'number' && Number.isFinite(alt) ? ` · Z ${(alt * upm).toFixed(0)}` : ''
         const visitTag = eggVisited ? ' · 今日已访问' : ''
         const point = {
           id: `${key}:${index}`,
@@ -637,7 +659,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
           y,
           z: typeof alt === 'number' && Number.isFinite(alt) ? alt : undefined,
         }
-        marker.bindTooltip(tooltip(`${displayName}${visitTag} · ${Math.round(x)}, ${Math.round(y)}${zText}`), { direction: 'top', opacity: 0.94 })
+        marker.bindTooltip(pointTooltip(`${displayName}${visitTag}`, x, y, typeof alt === 'number' && Number.isFinite(alt) ? alt * upm : undefined), { direction: 'top', opacity: 0.94 })
           .on('click', event => { consumeMapEvent(event); inspectPoint(point) })
         marker.addTo(targetGroup)
       }
@@ -729,8 +751,6 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
           bubblingMouseEvents: false,
           title: `${label} · ${p.name}`,
         })
-        const upm = geometry.units_per_meter || 3.2768
-        const zText = typeof p.z === 'number' ? ` · Z ${(p.z * upm).toFixed(0)}` : ''
         const point = { id: `${kind}:${index}`, mapId: geometry.id, kind, name: p.name, x: p.x, y: p.y, z: p.z }
         let unbindKeys: (() => void) | undefined
         marker
@@ -744,7 +764,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
             unbindKeys?.()
             unbindKeys = undefined
           })
-          .bindTooltip(tooltip(`${label} · ${p.name} · ${p.x.toFixed(0)}, ${p.y.toFixed(0)}${zText}`))
+          .bindTooltip(pointTooltip(`${label} · ${p.name}`, p.x, p.y, typeof p.z === 'number' ? p.z * (geometry.units_per_meter || 3.2768) : undefined))
           .on('click', event => { consumeMapEvent(event); inspectPoint(point) })
           .addTo(g.tp)
       }
@@ -752,8 +772,6 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     // 不可TP的小Boss：比刷新点（3.5px）大一圈的黄点；这些坐标的图标扫描时直接屏蔽。
     for (const [index, p] of (geometry.minor_bosses ?? []).entries()) {
       if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue
-      const upm = geometry.units_per_meter || 3.2768
-      const zText = typeof p.z === 'number' ? ` · Z ${(p.z * upm).toFixed(0)}` : ''
       const point = {
         id: `minor-boss:${index}`,
         mapId: geometry.id,
@@ -771,7 +789,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         fillColor: '#f5c542',
         fillOpacity: 0.95,
       })
-        .bindTooltip(tooltip(`Boss · ${p.name} · ${p.x.toFixed(0)}, ${p.y.toFixed(0)}${zText}`))
+        .bindTooltip(pointTooltip(`Boss · ${p.name}`, p.x, p.y, typeof p.z === 'number' ? p.z * (geometry.units_per_meter || 3.2768) : undefined))
         .on('click', event => { consumeMapEvent(event); inspectPoint(point) })
         .addTo(g.tp)
     }
@@ -829,10 +847,8 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         fillColor: statusColor, fillOpacity: 0.92,
       })
       const zVal = typeof p.z === 'number' ? p.z : typeof habitat?.z === 'number' ? habitat.z : undefined
-      const upm = geometry.units_per_meter || 3.2768
-      const zText = typeof zVal === 'number' ? ` · Z ${(zVal * upm).toFixed(0)}` : ''
       const visitTag = visited ? ' · 今日已访问' : ''
-      marker.bindTooltip(tooltip(`${name}${visitTag} · ${p.x.toFixed(0)}, ${p.y.toFixed(0)}${zText}`))
+      marker.bindTooltip(pointTooltip(`${name}${visitTag}`, p.x, p.y, zVal !== undefined ? zVal * (geometry.units_per_meter || 3.2768) : undefined))
         .on('click', event => { consumeMapEvent(event); inspectPoint({ id: p.point_id, mapId: geometry.id, name,
           category: '奇波栖息地', kind: 'spawn', x: p.x, y: p.y, z: zVal, habitat }) })
         .addTo(g[visited ? 'visited' : 'spawns'])
