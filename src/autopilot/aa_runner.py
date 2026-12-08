@@ -2441,7 +2441,9 @@ class AAPatrolRunner(AutopilotPatrolRunner):
             if not self.act.holding or self.act.cancelled() or self.act.stats['holds'] != action['epoch']:
                 self._soft_degrade_vertical('hold_not_owned')
                 return
-            return  # 单帧采集抖动期间不续期、不鼠移、不补按，等待下一新鲜帧。
+            if self._before_yaw and self.guard.fresh_positive():
+                self.act.hold(self.clock.perf_counter(), allow_start=False)
+            return  # 单帧采集抖动期间保持 W 心跳保活、不鼠移、不补按，等待下一新鲜帧。
         if cmd.reason == 'vertical_arrow_pause':
             action = self._vertical
             if self.clock.monotonic() >= action['pause'][1]:
@@ -2454,7 +2456,9 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                     or self.brain.cursor != action['pause'][2]):
                 self._soft_degrade_vertical('hold_not_owned')
                 return
-            return  # 此帧没有任何续期、鼠移、补按或队列派发。
+            if self._before_yaw and self.guard.fresh_positive():
+                self.act.hold(self.clock.perf_counter(), allow_start=False)
+            return  # 箭头短暂失读期间保持 W 心跳保活、不鼠移、不补按。
         if cmd.reason == 'shape_arrow_pause':
             active = self._shape_pause
             if (not active or not cmd.hold or not cmd.continue_only or cmd.yaw_pixels or cmd.brake or cmd.request
@@ -2671,7 +2675,9 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         action = getattr(self, '_vertical', None)
         queue = getattr(self, '_vertical_queue', None)
         if action or queue:
-            if reason in ('frame_miss', 'guard_stale', 'aa_renewal_stale'):
+            _snap = self.flight.vertical_hold_snapshot(action['token']) if action else None
+            _hb_expired = bool(_snap is not None and getattr(_snap, 'safety_reason', None) == 'heartbeat_deadline')
+            if reason in ('frame_miss', 'guard_stale', 'aa_renewal_stale', 'heartbeat_deadline') or _hb_expired:
                 if action and self._vertical_screen_guard():
                     latest = self.flight.vertical_hold_snapshot(action['token'])
                     held_s = float(latest.held_seconds or 0.0) if latest is not None else 0.0

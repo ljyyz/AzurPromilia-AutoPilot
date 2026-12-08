@@ -2970,8 +2970,8 @@
       "path": "src/autopilot/aa_runner.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "5b0820d8b574145deb5b1b1ca2527d51e52381bb4b931e795c86312b6061d72d",
-      "size": 108631
+      "sha256": "d85d1f3d10dc9a9a03e688e912cde1c3a4e38294172de3ce6c160d979934ecab",
+      "size": 184783
     },
     {
       "path": "src/autopilot/aa_shadow.py",
@@ -4342,8 +4342,8 @@
       "path": "src/tasks/onetime/special_kibo_scan_task.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "5ea713c24818b112aba2721edeecc249852b050ab13d07d841ced7101b9b215d",
-      "size": 598485
+      "sha256": "60cab86707b4f5ea5d960770e9922035e270dae8882932f9cf7550cd98523efb",
+      "size": 588947
     },
     {
       "path": "src/tasks/recorded_feedback.py",
