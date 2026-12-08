@@ -20,14 +20,14 @@ const kindNames = {
   'egg-site': '蛋巢穴目录参考（非实测）',
   poi: '地图点位',
 }
-/** 详情卡坐标行：X/Y/Z 轴字母分色，与地图 tooltip 配色一致。 */
-const ColoredXYZ = ({ x, y, z }: { x: number; y: number; z: number | null }) => (
+/** 详情卡坐标行：X/Y/Z 轴字母加粗，与地图 tooltip 样式一致。 */
+const AxisXYZ = ({ x, y, z }: { x: number; y: number; z: number | null }) => (
   <span className="font-mono">
-    <b style={{ color: '#ef4444' }}>X</b> {x.toFixed(1)}
-    <b className="ml-2" style={{ color: '#16a34a' }}>Y</b> {y.toFixed(1)}
+    <b className="font-bold">X</b> {x.toFixed(1)}
+    <b className="ml-2 font-bold">Y</b> {y.toFixed(1)}
     {z !== null && (
       <>
-        <b className="ml-2" style={{ color: '#2563eb' }}>Z</b> {z.toFixed(1)}
+        <b className="ml-2 font-bold">Z</b> {z.toFixed(1)}
       </>
     )}
   </span>
@@ -97,7 +97,7 @@ export function MapSearch() {
                       <dt className="text-muted-foreground">类型</dt>
                       <dd>{kindNames[point.kind]}</dd>
                       <dt className="text-muted-foreground">坐标</dt>
-                      <dd><ColoredXYZ x={point.x} y={point.y} z={zCoord} /></dd>
+                      <dd><AxisXYZ x={point.x} y={point.y} z={zCoord} /></dd>
                       {typeof zM === 'number' && (
                         <>
                           <dt className="text-muted-foreground">地平面高度</dt>
@@ -129,7 +129,7 @@ export function MapSearch() {
                 <dd>{point.category || '未提供'}</dd>
                 <dt>坐标</dt>
                 <dd>
-                  <ColoredXYZ
+                  <AxisXYZ
                     x={point.x}
                     y={point.y}
                     z={typeof point.z === 'number' ? point.z * (geometry.data?.units_per_meter || 3.2768) : null}

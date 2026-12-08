@@ -70,7 +70,7 @@ const tooltip = (text: string) => {
   element.textContent = text
   return element
 }
-/** 点位 tooltip：首行描述，次行 X/Y/Z 坐标，三个轴字母各自着色便于区分。 */
+/** 点位 tooltip：首行描述，次行 X/Y/Z 坐标，轴字母加粗便于区分。 */
 const pointTooltip = (label: string, x: number, y: number, z?: number) => {
   const element = document.createElement('span')
   const title = document.createElement('span')
@@ -78,11 +78,10 @@ const pointTooltip = (label: string, x: number, y: number, z?: number) => {
   element.append(title)
   const coords = document.createElement('span')
   coords.style.cssText = 'display:block;white-space:nowrap;font-variant-numeric:tabular-nums;'
-  const axes: [string, string][] = [['X', '#ef4444'], ['Y', '#16a34a'], ['Z', '#2563eb']]
   const values = [x, y, z]
-  axes.forEach(([axis, color], index) => {
+  ;['X', 'Y', 'Z'].forEach((axis, index) => {
     const axisEl = document.createElement('b')
-    axisEl.style.cssText = `color:${color};font-weight:600;${index ? 'margin-left:8px;' : ''}margin-right:3px;`
+    axisEl.style.cssText = `font-weight:700;${index ? 'margin-left:8px;' : ''}margin-right:3px;`
     axisEl.textContent = axis
     coords.append(axisEl)
     const value = values[index]
