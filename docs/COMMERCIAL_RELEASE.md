@@ -21,7 +21,7 @@ python -B tools/build_desktop.py --output out/desktop-candidate
 - `special_kibo_outputs/patrol_routes_baseline.json` 是强制输入。当前基线固定为新芽 001–009、弗利斯 001–009 和一条刷闪线路，共 19 条、227 个航点；从明确选定的编辑库固化，保留动作与刷闪设置，不携带用户选择、文件夹和其他路线。
 - `PROGRAM_MAP_ASSETS` 中的 CNN、箭头模型、识别图像和地图辅助数据放在 `_internal`。使用 `--runtime-resources <资源目录>` 时，只读取 [精确通用资源清单](../resources/bundled-runtime-files.json) 和 OCR 三文件，优先保留当前源码中的同名资源，不递归复制该目录。
 - 通用资源位于 EXE 同级的 `assets/`、`local-ocr/`，`_internal/builtin-resource-manifest.json` 记录其大小和哈希。现有部署器在首次启动时向数据根补齐缺失文件；遇到已有不同内容会拒绝覆盖，应保留原数据并使用新的数据目录核验。底图及导航实验网格不收集。
-- 桌面窗口、截图、后台子会话三个宿主强制进入 `_internal/native/`；目标机器须安装 .NET 8 Desktop Runtime x64 和 WebView2 Evergreen Runtime。静态验收不启动这些宿主。
+- 桌面窗口、截图、后台子会话三个宿主强制进入 `_internal/native/`，使用 .NET 8 自包含单文件发布，目标机器无需另外安装 .NET 8；桌面仍需要 WebView2 Evergreen Runtime。静态验收不启动这些宿主。交付时从 ZIP 解压到普通权限目录，不能沿用开发沙箱中带低完整性标签的已展开文件；单个 EXE 的哈希一致不代表其运行权限一致。
 - `artifact-manifest.json` 记录外部输入与通用资源部署清单；可用 `--source-commit <SHA>` 绑定对应源码提交。验证命令为 `python -B tools/check_desktop_artifact.py --build <构建目录>`，本机品牌构建须同时加 `--local-brand`。当前单管理员入口不支持该工具自动执行窗口验收。
 
 `--offline` 仅要求 uv 使用本机缓存的锁定依赖，不会补齐缺失输入或资源。`--local-brand` 只允许本机使用已记录身份的品牌素材，仍保留 `not_approved`，不能据此认定可公开分发。

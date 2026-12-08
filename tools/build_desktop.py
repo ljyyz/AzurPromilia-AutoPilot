@@ -320,7 +320,8 @@ for d in metadata.distributions():
         + ('已包含OCR模型及通用资源，首次启动按清单部署到数据目录，不覆盖不同版本的已有文件。\n' if ocr_included
            else 'OCR模型需由用户在 local-ocr 或 --ocr-model-dir 指定目录提供。\n')
         + '底图可在软件内下载，或放入数据目录 assets/map；可用 --data-root 指向独立数据目录。\n'
-        '三个原生宿主需要 Microsoft .NET 8 Desktop Runtime x64，桌面界面需要 WebView2 Runtime。\n'
+        '三个原生宿主自带 .NET 8 运行时，无需额外安装 .NET；桌面界面需要 WebView2 Runtime。\n'
+        '请完整解压到普通用户目录；若提示低完整性限制，请重新解压到“下载”等普通目录，不修改系统安全策略。\n'
         '本包为待实机验证的发行候选，构建不代表许可批准；第三方与素材说明见 docs 和 LICENSES。\n', encoding='utf-8')
     shutil.copyfile(stage / 'release-policy.json', bundle / '_internal/release-policy.json')
     if (stage / 'assets/brand/apap-source.json').is_file():
