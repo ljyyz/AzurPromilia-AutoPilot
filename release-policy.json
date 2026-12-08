@@ -2214,8 +2214,8 @@
       "path": "frontend/src/features/routes/RoutesPanel.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "25f373a5cbb7377a0efdffb66ff65dbea310b8c6d57521055b210e3642cd3991",
-      "size": 26528
+      "sha256": "d49b8003af3591f11cc0937a75287db3c3eefe96f882d37c8b7e9f1e7ee2163f",
+      "size": 51427
     },
     {
       "path": "frontend/src/features/routes/SinglePatrolRoute.tsx",
