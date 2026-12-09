@@ -424,13 +424,7 @@ class DiscoveryJournal:
                         is_sp = (r.category == 'special')
                         lbl = f"3D特殊浮标 {r.confidence:.2f} · {int(r.distance_m)}m" if is_sp else f"3D奇波蛋 {r.confidence:.2f} · {int(r.distance_m)}m"
                         ov_boxes.append(OverlayBox(bx1, by1, bx2 - bx1, by2 - by1, lbl, COLOR_RED if is_sp else COLOR_YELLOW))
-                    for kind, (ix, iy) in (getattr(result, 'raw_icons', None) or ()):
-                        cx, cy = float(ix), float(iy)
-                        if any(ck == kind and math.hypot(cx - ox, cy - oy) <= 42.0 for ck, ox, oy in covered_centers):
-                            continue
-                        is_sp = (kind == 'special')
-                        lbl = "3D特殊浮标" if is_sp else "3D奇波蛋"
-                        ov_boxes.append(OverlayBox(cx - 24.0, cy - 24.0, 48.0, 48.0, lbl, COLOR_RED if is_sp else COLOR_YELLOW))
+                    # Only draw world buoys with valid OCR distance (raw_icons never enter 3D ray/binding)
                     ov.update_layer("world_buoy", ov_boxes)
             except Exception:
                 pass
@@ -1149,11 +1143,7 @@ class DiscoveryJournal:
                         sc_pt = self._shared_center(sp_item)
                         conf = float(getattr(sp_item, 'confidence', 0.0) or 0.0)
                         mm_boxes.append(OverlayBox(sc_pt[0] - half_ov, sc_pt[1] - half_ov, 2 * half_ov, 2 * half_ov, f"特殊奇波 {conf:.2f}", COLOR_RED))
-                    for cand in ((getattr(self.detector, 'cnn_diagnostics', None) or {}).get('suspected_specials') or ()):
-                        if isinstance(cand, dict) and isinstance(cand.get('center'), (list, tuple)) and len(cand['center']) == 2:
-                            sc_pt = (float(cand['center'][0]), float(cand['center'][1]))
-                            conf = float(cand.get('confidence', 0.0) or 0.0)
-                            mm_boxes.append(OverlayBox(sc_pt[0] - half_ov, sc_pt[1] - half_ov, 2 * half_ov, 2 * half_ov, f"疑似奇波 {conf:.2f}", COLOR_ORANGE))
+                    # Legacy mode does not feed suspected_specials into ray/sightings tracking
                     for eg_item in (eggs if minimap_eggs_enabled else ()):
                         ec_pt = self._shared_center(eg_item)
                         conf = float(getattr(eg_item, 'confidence', 0.0) or 0.0)
@@ -1484,6 +1474,8 @@ class DiscoveryJournal:
                 for cand in suspected_cnn:
                     if isinstance(cand, dict) and isinstance(cand.get('center'), (list, tuple)) and len(cand['center']) == 2:
                         sc_pt = (float(cand['center'][0]), float(cand['center'][1]))
+                        if _near_recent_egg(sc_pt) or not _has_purple_core(sc_pt):
+                            continue
                         conf = float(cand.get('confidence', 0.0) or 0.0)
                         mm_boxes.append(OverlayBox(sc_pt[0] - half_ov, sc_pt[1] - half_ov, 2 * half_ov, 2 * half_ov, f"疑似奇波 {conf:.2f}", COLOR_ORANGE))
                 for eg_item in kept_eggs:

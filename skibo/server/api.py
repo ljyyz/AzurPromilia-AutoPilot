@@ -192,7 +192,7 @@ class Api:
             with self._lock:
                 preferences = self._preferences.patch(patch)
                 self._manual_preference_generation += 1
-                any_manual = bool(preferences.get('persistent_coordinates') or preferences.get('persistent_scan'))
+                any_manual = bool(preferences.get('persistent_coordinates') or preferences.get('persistent_scan') or preferences.get('persistent_auto_refresh'))
                 if (not any_manual
                         or self._manual.map_id not in (None, preferences['last_map_id'])):
                     self._manual.stop()
@@ -318,7 +318,7 @@ class Api:
             scan_on = bool(prefs.get('persistent_scan'))
             auto_refresh_on = bool(prefs.get('persistent_auto_refresh'))
             coverage_mode = str(prefs.get('persistent_coverage') or '60m')
-            if (not (hud_on or scan_on)
+            if (not (hud_on or scan_on or auto_refresh_on)
                     or getattr(self.runtime, 'simulate', True)
                     or self._resource_busy() or self._start_resources_busy()
                     or not callable(getattr(self.runtime, 'acquire_manual_observation', None))):
@@ -330,7 +330,7 @@ class Api:
                 world = viewer.maps[mid]
                 task = self._task()
                 config = self._current_config(task, getattr(task, 'default_config', {}) or {})
-                from src.map.terrain import resolve_map_units_per_meter; units = resolve_map_units_per_meter(map_id, self.root)
+                from src.map.terrain import resolve_map_units_per_meter; units = resolve_map_units_per_meter(mid, self.root)
                 if not math.isfinite(units) or units <= 0:
                     raise ValueError('米与地图单位的换算无效')
                 try:

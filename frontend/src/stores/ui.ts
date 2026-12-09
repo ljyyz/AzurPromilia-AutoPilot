@@ -105,6 +105,7 @@ interface UiState {
   setPanelOpen: (v: boolean) => void
   setTheme: (t: Theme) => void
   setMapId: (id: string) => Promise<void>
+  syncPatrolMapId: (id: string) => void
   setRunId: (id: string | null) => void
   setLayer: (key: string, on: boolean) => void
   initLayers: (defaults: Record<string, boolean>) => void
@@ -229,6 +230,10 @@ export const useUi = create<UiState>()(
         if (isTaskActive(useEngine.getState().snapshot) || useEngine.getState().snapshot.recording_active) return
         if (await confirmAllRouteLeave())
           set({ mapId, runId: null, mapPoint: null, mapSearchOpen: false, discoverySelection: null, recordingGuide: false })
+      },
+      syncPatrolMapId: mapId => {
+        if (!mapId || mapId === get().mapId) return
+        set({ mapId, runId: null, mapPoint: null, mapSearchOpen: false, discoverySelection: null, recordingGuide: false })
       },
       setRunId: (runId) => set({ runId }),
       setLayer: (key, on) =>
