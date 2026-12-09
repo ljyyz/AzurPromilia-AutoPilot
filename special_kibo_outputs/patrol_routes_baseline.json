@@ -455,24 +455,6 @@
               ]
             },
             {
-              "id": "wp-fe63f6df-5010-4c94-90c1-71c0ea4ddc01",
-              "x": 1290.3609397308396,
-              "y": 300.62301802048813,
-              "name": "",
-              "must_reach": false,
-              "altitude_seconds": 0.0,
-              "ground_arrival": false,
-              "landing_seconds": 0.0,
-              "actions": [
-                {
-                  "id": "action-76333ab6-951b-424a-8cac-1d49bbcb540e",
-                  "kind": "ascend",
-                  "seconds": 1.008,
-                  "mode": "smooth"
-                }
-              ]
-            },
-            {
               "id": "qs-sv-004-w8",
               "x": 1062.873175307278,
               "y": 397.86459317454364,
@@ -536,21 +518,10 @@
                 {
                   "id": "action-2d278f04-90be-49d0-9a4e-a388f42ba756",
                   "kind": "ascend",
-                  "seconds": 4.0,
+                  "seconds": 3.0,
                   "mode": "stop"
                 }
               ]
-            },
-            {
-              "id": "wp-f8718aed-897e-4ff9-aed5-82b37bea47d2",
-              "x": 1674.4156647815753,
-              "y": 878.3409653464728,
-              "name": "",
-              "must_reach": false,
-              "altitude_seconds": 0.0,
-              "ground_arrival": false,
-              "landing_seconds": 0.0,
-              "actions": []
             },
             {
               "id": "wp-59337b9a-e3a8-4cb7-818a-460c60565760",
@@ -565,38 +536,16 @@
                 {
                   "id": "action-444cf538-7ffb-404e-85fa-2887c37c160d",
                   "kind": "ascend",
-                  "seconds": 2.92,
+                  "seconds": 3.0,
                   "mode": "smooth"
                 }
               ]
             },
             {
-              "id": "wp-53697ed1-b9ac-4c86-998c-0023335cba6f",
-              "x": 1674.1476070081826,
-              "y": 1294.6505643910482,
-              "name": "",
-              "must_reach": false,
-              "altitude_seconds": 0.0,
-              "ground_arrival": false,
-              "landing_seconds": 0.0,
-              "actions": []
-            },
-            {
               "id": "qs-sv-004-w1",
-              "x": 1169.8278876720933,
-              "y": 990.4074546416778,
+              "x": 1143.8738612713196,
+              "y": 1052.95026024564,
               "name": "快扫点 1",
-              "must_reach": false,
-              "altitude_seconds": 0.0,
-              "ground_arrival": false,
-              "landing_seconds": 0.0,
-              "actions": []
-            },
-            {
-              "id": "wp-ac201832-145f-492a-8cf6-cd64d6f893a5",
-              "x": 905.2066887262063,
-              "y": 1167.7654314781203,
-              "name": "",
               "must_reach": false,
               "altitude_seconds": 0.0,
               "ground_arrival": false,
@@ -616,7 +565,7 @@
                 {
                   "id": "legacy-3-descend",
                   "kind": "descend",
-                  "seconds": 14.6,
+                  "seconds": 15.0,
                   "mode": "smooth"
                 }
               ]
@@ -678,7 +627,7 @@
                 {
                   "id": "action-297ed7db-d9f5-4a61-a0d1-4eb4954d8e11",
                   "kind": "ascend",
-                  "seconds": 7.79,
+                  "seconds": 8.0,
                   "mode": "smooth"
                 }
               ]
@@ -1772,7 +1721,7 @@
         },
         "farm-491a45dd-e920-43ac-be55-9432a3aa50fe": {
           "id": "farm-491a45dd-e920-43ac-be55-9432a3aa50fe",
-          "name": "新建刷闪路线",
+          "name": "刷蝶测试（无法实用）",
           "farm_profile": {
             "purpose": "shiny",
             "loop_mode": "once",
@@ -1909,8 +1858,8 @@
             },
             {
               "id": "wp-b69a0b9b-5de5-4897-90df-477937be39cc",
-              "x": -1117.161805241186,
-              "y": 362.9206651520676,
+              "x": -1135.597422946305,
+              "y": 352.92273210531494,
               "name": "",
               "must_reach": false,
               "altitude_seconds": 0.0,
@@ -1919,7 +1868,7 @@
               "actions": [],
               "farm_seconds": 45.0,
               "farm_mode": "orbit",
-              "farm_fence_radius_m": 26.0,
+              "farm_fence_radius_m": 22.0,
               "farm_idle_leave_s": 8.0
             },
             {
@@ -3149,19 +3098,13 @@
                 {
                   "id": "legacy-0-takeoff",
                   "kind": "takeoff"
-                },
-                {
-                  "id": "elev-0",
-                  "kind": "ascend",
-                  "seconds": 2.63,
-                  "mode": "smooth"
                 }
               ]
             },
             {
               "id": "wp-4d8098df-1866-4933-982a-d34c2ca5d3d0",
-              "x": -681.1382595719515,
-              "y": -2324.051169580671,
+              "x": -679.4901019749377,
+              "y": -2270.1375494173335,
               "name": "",
               "must_reach": false,
               "altitude_seconds": 0.0,
@@ -3178,27 +3121,9 @@
             },
             {
               "id": "qs-felis-009-w1",
-              "x": -861.9,
-              "y": -2090.3,
+              "x": -799.1694506276972,
+              "y": -2050.0467256392612,
               "name": "快扫点 1",
-              "must_reach": false,
-              "altitude_seconds": 0.0,
-              "ground_arrival": false,
-              "landing_seconds": 0.0,
-              "actions": [
-                {
-                  "id": "elev-2",
-                  "kind": "descend",
-                  "seconds": 1.95,
-                  "mode": "smooth"
-                }
-              ]
-            },
-            {
-              "id": "qs-felis-009-w2",
-              "x": -1239.3,
-              "y": -1805.3,
-              "name": "快扫点 2",
               "must_reach": false,
               "altitude_seconds": 0.0,
               "ground_arrival": false,
@@ -3207,8 +3132,8 @@
             },
             {
               "id": "qs-felis-009-w3",
-              "x": -1239.3,
-              "y": -1805.3,
+              "x": -1270.478945615313,
+              "y": -1778.8224256651501,
               "name": "快扫点 3",
               "must_reach": false,
               "altitude_seconds": 0.0,
@@ -3218,15 +3143,26 @@
                 {
                   "id": "elev-4",
                   "kind": "descend",
-                  "seconds": 14.41,
-                  "mode": "smooth"
+                  "seconds": 10.242,
+                  "mode": "stop"
                 }
               ]
             },
             {
+              "id": "wp-67f8bc3a-dd0c-4a2b-9891-3323451886a1",
+              "x": -1231.896140301461,
+              "y": -1612.6203987604486,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0,
+              "actions": []
+            },
+            {
               "id": "wp-3f193af1-2c45-4eac-a2bf-bef9efdcafdf",
-              "x": -1061.1681680363718,
-              "y": -1499.2138534198975,
+              "x": -1089.044340881505,
+              "y": -1536.6738867734157,
               "name": "",
               "must_reach": false,
               "altitude_seconds": 0.0,
@@ -3236,8 +3172,8 @@
             },
             {
               "id": "wp-4596f88f-cdb9-42d0-93cc-a3a995e16fc8",
-              "x": -650.9,
-              "y": -1396.0,
+              "x": -751.7362894288385,
+              "y": -1504.9679302416607,
               "name": "",
               "must_reach": false,
               "altitude_seconds": 0.0,

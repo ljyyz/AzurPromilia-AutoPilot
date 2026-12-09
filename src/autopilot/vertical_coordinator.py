@@ -183,7 +183,7 @@ class MobileVerticalCoordinator:
         if not (r.act.holding and cmd.hold and not cmd.brake and not cmd.request
                 and r.brain.phase == CRUISE and r.brain.cursor == target_cursor
                 and r._vertical is None and not r._vertical_queue and cruise_aligned
-                and st.hold_seconds >= 0.6 and st.speed >= 3.0 * r.units):
+                and st.hold_seconds >= 0.45 and st.speed >= 3.0 * r.units):
             return False
         actual = r.clock.perf_counter()
         if self.past_brake_boundary(actual, st, target_cursor):

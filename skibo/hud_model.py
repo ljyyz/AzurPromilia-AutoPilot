@@ -67,11 +67,12 @@ def duration_text(value, *, remaining=False) -> str:
 
 
 def task_eta_text(value) -> str:
-    """仅把任务级粗估转成整数分钟；未知不降级为本线 ETA 或 elapsed 外推。"""
+    """任务级粗估是剩余时间（秒），转成「剩余约 X 分钟」；未知不降级为本线 ETA 或 elapsed 外推。"""
     seconds = _number(value)
     if seconds is None or seconds < 0:
         return ESTIMATING
-    return '不足 1 分' if seconds < 60 else f'约 {math.ceil(seconds / 60)} 分'
+    # 不留空格：HUD 时间行宽度有限，无空格形式在 12px 字号下整行不超过可用宽度。
+    return '剩余不足1分钟' if seconds < 60 else f'剩余约{math.ceil(seconds / 60)}分钟'
 
 
 def _notice(info) -> str:
@@ -102,6 +103,8 @@ class HudState:
     task_eta: str = ESTIMATING
     remaining_routes: str = MISSING
     total_routes: str = MISSING
+    # 由 remaining/total 派生的正向进度（正在飞第几条），随源字段一并参与比较即可。
+    done_routes: str = field(default=MISSING, compare=False)
     passed_waypoints: str = MISSING
     total_waypoints: str = MISSING
     points: tuple[Point | None, ...] = ()
@@ -148,7 +151,9 @@ class HudState:
 
     @property
     def route_metric(self):
-        return f'{self.remaining_routes} 动作' if self.recording_id else f'{self.remaining_routes}/{self.total_routes}'
+        # remaining_routes 是「含当前航线在内的剩余条数」，直接显示会从 4/4 倒数；
+        # 巡航态换算成正向进度（第 1 条时 1/总数），录制态仍是动作计数。
+        return f'{self.remaining_routes} 动作' if self.recording_id else f'{self.done_routes}/{self.total_routes}'
 
     @property
     def height(self) -> int:
@@ -196,6 +201,9 @@ def project_snapshot(snapshot) -> HudState:
         total = None
     if total is not None and remaining is not None and remaining > total:
         remaining = None
+    # remaining 含当前航线：第 1 条飞行中显示 remaining=total；换算第 N 条 = total - remaining + 1。
+    done_routes = (str(total - remaining + 1)
+                   if total is not None and remaining is not None else MISSING)
     passed_waypoints = _count(patrol.get('passed_waypoints'))
     total_waypoints = _count(patrol.get('total_waypoints'))
     if total_waypoints == 0:
@@ -243,6 +251,7 @@ def project_snapshot(snapshot) -> HudState:
         task_eta=task_eta_text(patrol.get('task_eta_seconds')) if running and not paused else ESTIMATING,
         remaining_routes=str(remaining) if remaining is not None else MISSING,
         total_routes=str(total) if total is not None else MISSING,
+        done_routes=done_routes,
         passed_waypoints=str(passed_waypoints) if passed_waypoints is not None else MISSING,
         total_waypoints=str(total_waypoints) if total_waypoints is not None else MISSING,
         points=points, position=_point(patrol.get('position')), cursor=cursor, heading=_number(patrol.get('heading')),
@@ -302,6 +311,8 @@ class Minimap:
     paths: tuple[tuple[tuple[int, int], ...], ...] = ()
     position: tuple[int, int] | None = None
     target: tuple[int, int] | None = None
+    # 与 state.points 一一对应的投影坐标（缺失点为 None），供渲染器画编号/标记。
+    waypoints: tuple[tuple[int, int] | None, ...] = ()
 
 
 def heading_chevron(position, heading):
@@ -347,5 +358,7 @@ def project_minimap(state: HudState, rect: Rect = MINIMAP_RECT) -> Minimap:
             current.append(project(point))
     if current:
         paths.append(tuple(current))
+    waypoints = tuple(project(point) if point is not None else None for point in state.points)
     target = project(state.points[state.cursor]) if state.cursor is not None else None
-    return Minimap(tuple(paths), project(state.position) if state.position is not None else None, target)
+    return Minimap(tuple(paths), project(state.position) if state.position is not None else None, target,
+                   waypoints)

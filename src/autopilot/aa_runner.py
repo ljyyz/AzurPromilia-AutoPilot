@@ -1619,6 +1619,17 @@ class AAPatrolRunner(AutopilotPatrolRunner):
             if receipt is not None:
                 record['hold_receipt'] = asdict(receipt)
             guard_reason = action.get('guard_failure') or 'no_dispatch'
+            retries = int(offer.get('_no_dispatch_retries', 0))
+            if (receipt is None and action.get('guard_failure') is None
+                    and self.act.holding and retries < 4):
+                offer['_no_dispatch_retries'] = retries + 1
+                self._vertical = None
+                record['status'] = 'retry_no_dispatch'
+                record['no_dispatch_retries'] = retries + 1
+                if action_id:
+                    self.task._patrol_action_unknown.discard(action_id)
+                self._vertical_queue.appendleft(offer)
+                return
             self.flight.release_all()
             if not getattr(self.flight, '_held_keys', None):
                 self._fallback_vertical_to_stationary(
@@ -2538,11 +2549,11 @@ class AAPatrolRunner(AutopilotPatrolRunner):
             cruise_aligned = (
                 st.arrow_heading is not None
                 and self.brain.target is not None
-                and abs(getattr(cmd, 'yaw_pixels', 0) or 0) <= 120
+                and abs(getattr(cmd, 'yaw_pixels', 0) or 0) <= 150
                 and abs(angle_diff(
                     st.arrow_heading,
                     bearing(self.brain.target.xy[0] - st.position[0], self.brain.target.xy[1] - st.position[1]),
-                )) <= 18.0
+                )) <= 25.0
             )
         coord = self._vertical_coord()
         if not coord.try_dispatch_deferred(now, st, cmd, cruise_aligned=cruise_aligned):

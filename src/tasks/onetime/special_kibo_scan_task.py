@@ -1285,6 +1285,7 @@ class SpecialKiboScanTask(BaseGameTask):
             is_multi_map = len(map_queue) >= 2
             is_looping = (loop_count == 0 or loop_count > 1) and not is_single_override
             orig_map = self.config.get("地图")
+            use_map_queue = is_multi_map or (len(map_queue) == 1 and map_queue[0][1] != orig_map)
             orig_routes = list(self.config.get("巡航航线") or [])
             orig_mask = self.config.get("小地图图标遮挡掩膜", False)
             exp_prefs = self.config.get("_地图探索偏好")
@@ -1310,7 +1311,7 @@ class SpecialKiboScanTask(BaseGameTask):
                             if self.exit_event.is_set() or not getattr(self, 'enabled', True):
                                 break
                             self._reset_run()
-                    if is_multi_map:
+                    if use_map_queue:
                         for idx, (target_mid, target_map, rids) in enumerate(map_queue):
                             if self.exit_event.is_set() or not getattr(self, 'enabled', True):
                                 break
@@ -4553,11 +4554,17 @@ class SpecialKiboScanTask(BaseGameTask):
         bigmap_result = {}
 
         def _probe_minimap():
-            """落地瞬间在大世界画面，小地图可见；用同一帧求朝向。"""
-            frame, _ = self._first_fresh_frame()
-            if self._diagnostic_screen(frame) != "world":
-                return None
-            return self._minimap_heading_from_frame(frame)
+            """落地瞬间在大世界画面，小地图可见；若首帧淡入未显箭头，最多复测 3 帧。"""
+            for attempt in range(3):
+                frame, _ = self._first_fresh_frame()
+                if self._diagnostic_screen(frame) != "world":
+                    return None
+                hd = self._minimap_heading_from_frame(frame)
+                if hd is not None:
+                    return hd
+                if attempt < 2:
+                    time.sleep(0.22)
+            return None
 
         def _probe_bigmap():
             """大地图兜底：走既有 observe 链（会开图、定位、识别箭头）。
@@ -4573,18 +4580,28 @@ class SpecialKiboScanTask(BaseGameTask):
             bigmap_result["error"] = err_local
             return self._patrol_arrival_heading
 
+        from src.map.tp_baseline import official_heading as _official_tp_heading
+        tp_xy = (float(tp['x']), float(tp['y']))
+        official_hd = _official_tp_heading(self._patrol_map_id, tp_xy)
+        tp_default_heading = tp.get("heading") if isinstance(tp, dict) else None
+        if tp_default_heading is None and isinstance(tp, dict):
+            tp_default_heading = tp.get("yaw")
+        if official_hd is None and tp_default_heading is not None:
+            official_hd = tp_default_heading
+        cached_heading = cached.get("heading_deg") if isinstance(cached, dict) else None
         resolution = resolve_arrival_heading(
             overrides=pinned_table, map_id=self._patrol_map_id,
-            tp_xy=(float(tp['x']), float(tp['y'])),
-            cached=None, minimap_probe=_probe_minimap, bigmap_probe=_probe_bigmap)
+            tp_xy=tp_xy,
+            official=official_hd,
+            cached=cached_heading, minimap_probe=_probe_minimap, bigmap_probe=_probe_bigmap)
         self._first_report.setdefault("heading_resolution", []).append({
             "tp": [float(tp['x']), float(tp['y'])], "heading": resolution.heading,
             "source": resolution.source, "detail": resolution.detail})
         self.log_info(f"TP 落地朝向: {resolution.heading}（来源 {resolution.source}；"
                       f"{resolution.detail}）")
 
-        # 写死或小地图已经给出朝向：优先用小地图直定 TP 落点坐标（省掉 4s 开关大地图），失败再回退大地图兜底。
-        if resolution.resolved and resolution.source in ("pinned", "minimap"):
+        # 写死、历史实测或小地图已经给出朝向：优先用小地图直定 TP 落点坐标（省掉 4s 开关大地图），失败再回退大地图兜底。
+        if resolution.resolved and resolution.source in ("pinned", "official", "minimap", "cache"):
             # 先把朝向钉住，_patrol_observe 看到已有值就不会再覆盖（见 B 的修复）。
             self._patrol_arrival_heading = resolution.heading
             self._patrol_heading_source = resolution.source
@@ -5152,7 +5169,7 @@ class SpecialKiboScanTask(BaseGameTask):
     #: 镜头 W 直航速度 = 面板值 × 该系数（m/s）。
     #: 2026-11-28 实测（面板 HUD 851，387 段稳态 SIFT 直航中位数 9.683 m/s / 31.73 u/s）：
     #: 9.683 / 851 = 0.01138（面板速度 ÷ 87.9），修正旧版 ÷ 100 偏慢约 13.8% 的误差。
-    CAMERA_SPEED_MPS_PER_PANEL = 0.01138
+    CAMERA_SPEED_MPS_PER_PANEL = 0.0098
 
     def _camera_speed_prior(self, panel):
         """镜头巡航的世界速度先验（u/s）；只供 CameraPatrolRunner，不改固定镜头控制器。"""
